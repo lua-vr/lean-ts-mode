@@ -27,10 +27,35 @@
 (require 'eglot)
 (require 'lean-ts-data)
 
-(defvar lean-ts-server-plugin-path
-  (expand-file-name "libServerPlugin.so"
-                    lean-ts-data-directory)
-  "Path for the server plugin.")
+(defun lean-ts--lean-version (&optional dir)
+  "Return the Lean version string reported by \"lean --version\" in DIR.
+Return nil if `lean' can't be run or its version can't be parsed."
+  (let ((default-directory (or dir default-directory)))
+    (ignore-errors
+      (with-temp-buffer
+        (when (zerop (call-process "lean" nil t nil "--version"))
+          (goto-char (point-min))
+          (when (re-search-forward
+                 "version \\([0-9]+\\.[0-9]+\\.[0-9]+\\(?:-rc[0-9]+\\)?\\)" nil t)
+            (match-string 1)))))))
+
+(defun lean-ts-server-plugin-path (&optional dir)
+  "Path to the prebuilt server plugin matching the Lean version active in DIR.
+
+The plugin is only built for a handful of recent stable Lean
+releases (see the \"plugin\" Makefile target), each as its own
+.so tagged with the release it was built against, since a
+plugin's compiled code is only ABI-compatible with the exact
+Lean version that built it.  Return nil, rather than a
+version-mismatched path, when DIR's Lean version has no
+matching prebuilt plugin -- loading a mismatched plugin can
+silently crash the server."
+  (when-let* ((version (lean-ts--lean-version dir))
+              (path (expand-file-name
+                     (format "plugin/libServerPlugin-v%s.so" version)
+                     lean-ts-data-directory))
+              ((file-exists-p path)))
+    path))
 
 ;; Eglot subclass definition
 (defclass lean-ts-eglot-server (eglot-lsp-server) ()
@@ -61,12 +86,10 @@
                        ((seq-contains-p tags 2 #'eq)))
                  (push diag lean-diags)
                (push diag standard-diags)))
-    
     (when-let* ((path (eglot-uri-to-path uri))
                 (buf (find-buffer-visiting path)))
       (with-current-buffer buf
         (setq lean-ts--accomplished-diags lean-diags)))
-    
     (cl-call-next-method server method
                          :uri uri
                          :version version
@@ -93,9 +116,12 @@
 ;; Setup Eglot
 (add-hook 'lean-ts-mode-hook #'eglot-ensure)
 (add-to-list 'eglot-server-programs
-             `(lean-ts-mode lean-ts-eglot-server "lake" "serve"
-                            ,@(when lean-ts-server-plugin-path
-                                (list "--" "--plugin" lean-ts-server-plugin-path))))
+             `(lean-ts-mode
+               . ,(lambda (_interactive project)
+                    (let ((plugin (lean-ts-server-plugin-path
+                                   (and project (project-root project)))))
+                      `(lean-ts-eglot-server "lake" "serve"
+                        ,@(when plugin (list "--" "--plugin" plugin)))))))
 
 (add-to-list 'eglot-semantic-token-types "leanSorryLike")
 

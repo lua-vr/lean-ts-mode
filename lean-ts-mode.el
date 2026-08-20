@@ -124,11 +124,13 @@ of the parent project."
       (if (string-match "\\`\\(.*/toolchains/[^/]*/src/lean\\)/.*\\'" initial)
           (setq root (match-string 1 initial))
         (setq root (locate-dominating-file initial "lean-toolchain"))
-        (while-let ((_   root)
-                    (_   (string-match ".lake/packages/[^/]+\\'" root))
-                    (dir (directory-file-name root))
-                    (new (locate-dominating-file dir "lean-toolchain")))
-          ;; We found a toolchain file, but it belongs to a package.
+        (while-let ((_      root)
+                    (dir    (directory-file-name root))
+                    (_      (string-match "\\.lake/packages/[^/]+\\'" dir))
+                    ;; We found a toolchain file, but it belongs to a
+                    ;; package; keep looking above the package directory.
+                    (parent (file-name-directory dir))
+                    (new    (locate-dominating-file parent "lean-toolchain")))
           (setq root new))))
     (when root (cons 'lean4 root))))
 
@@ -142,6 +144,10 @@ of the parent project."
 
 (cl-defmethod project-root ((project (head lean4-toolchain)))
   (cdr project))
+
+(defun lean-ts--fill-nobreak-in-parens ()
+  "Prevent `fill-paragraph' from breaking lines inside parentheses/brackets."
+  (nth 1 (syntax-ppss)))
 
 ;;;###autoload
 (define-derived-mode lean-ts-mode prog-mode "lean-ts"
@@ -164,6 +170,7 @@ Invokes `lean-ts-mode-hook'."
               comment-style 'multi-line
               indent-tabs-mode nil)
   (visual-line-mode)
+  (add-hook 'fill-nobreak-predicate #'lean-ts--fill-nobreak-in-parens nil t)
 
   (when lean-ts-inhibit-eglot-logs
     (setq-local eglot-events-buffer-config '(:size 0)))

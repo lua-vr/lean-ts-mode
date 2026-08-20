@@ -1,2 +1,3 @@
 data/infoview
-data/*.so
+data/plugin/*.so
+plugin/.lake/
