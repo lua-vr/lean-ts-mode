@@ -35,6 +35,7 @@
 (require 'lean-ts-lake)
 (require 'lean-ts-mathlib)
 (require 'lean-ts-loogle)
+(require 'lean-ts-marginalia)
 (require 'treesit)
 
 (defgroup lean-ts nil
@@ -149,6 +150,48 @@ of the parent project."
   "Prevent `fill-paragraph' from breaking lines inside parentheses/brackets."
   (nth 1 (syntax-ppss)))
 
+(defun lean-ts--shift-line (delta)
+  "Change the current line's indentation by DELTA columns (never below 0)."
+  (let ((offset (save-excursion
+                  (back-to-indentation)
+                  (- (point) (line-beginning-position)))))
+    (indent-line-to (max 0 (+ (current-indentation) delta)))
+    (when (> offset 0)
+      (move-to-column (max (current-indentation)
+                           (+ offset delta))))))
+
+(defun lean-ts--prev-indentation ()
+  "Indentation of the previous line (0 if it is blank or there is none)."
+  (save-excursion
+    (beginning-of-line)
+    (if (bobp)
+        0
+      (forward-line -1)
+      (if (looking-at-p "[ \t]*$")
+          0
+        (current-indentation)))))
+
+(defun lean-ts-indent-line ()
+  "Simple indentation.
+On a blank line, indent to the previous non-blank line's indentation.
+Otherwise move this line 2 columns forward, wrapping to 0 once it is
+2 columns past the previous non-blank line's indentation."
+  (interactive)
+  (let ((prev (lean-ts--prev-indentation))
+        (cur (current-indentation)))
+    (if (and (= cur 0)
+             (save-excursion (beginning-of-line)
+                             (looking-at-p "[ \t]*$")))
+        (indent-line-to prev)
+      (lean-ts--shift-line (if (>= cur (+ prev 2))
+                               (- cur)
+                             2)))))
+
+(defun lean-ts-dedent-line ()
+  "Move the current line 2 columns back."
+  (interactive)
+  (lean-ts--shift-line -2))
+
 ;;;###autoload
 (define-derived-mode lean-ts-mode prog-mode "lean-ts"
   "Major mode for Lean.
@@ -168,7 +211,10 @@ Invokes `lean-ts-mode-hook'."
               comment-padding 1
               comment-use-syntax t
               comment-style 'multi-line
-              indent-tabs-mode nil)
+              indent-tabs-mode nil
+              indent-line-function #'lean-ts-indent-line
+              electric-indent-inhibit t)
+  (local-set-key (kbd "<backtab>") #'lean-ts-dedent-line)
   (visual-line-mode)
   (add-hook 'fill-nobreak-predicate #'lean-ts--fill-nobreak-in-parens nil t)
 
@@ -182,6 +228,7 @@ Invokes `lean-ts-mode-hook'."
   (set-input-method "Lean")
   (add-hook 'eldoc-documentation-functions #'lean-ts-infoview--send-location 'append t)
   (add-hook 'flymake-diagnostic-functions #'my-lean-flymake-backend nil t)
+  (lean-ts-marginalia-mode)
 
   (setq treesit-primary-parser (treesit-parser-create 'lean))
   (setq-local treesit-font-lock-settings lean-ts-font-lock)

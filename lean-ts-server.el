@@ -114,14 +114,13 @@ silently crash the server."
     (funcall report-fn diags)))
 
 ;; Setup Eglot
-(add-hook 'lean-ts-mode-hook #'eglot-ensure)
 (add-to-list 'eglot-server-programs
              `(lean-ts-mode
                . ,(lambda (_interactive project)
                     (let ((plugin (lean-ts-server-plugin-path
                                    (and project (project-root project)))))
-                      `(lean-ts-eglot-server "lake" "serve"
-                        ,@(when plugin (list "--" "--plugin" plugin)))))))
+                      `(lean-ts-eglot-server "lake" "serve")))))
+                        ;; ,@(when plugin (list "--" "--plugin" plugin)))))))
 
 (add-to-list 'eglot-semantic-token-types "leanSorryLike")
 
