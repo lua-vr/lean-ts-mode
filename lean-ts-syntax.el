@@ -91,6 +91,9 @@
     (dolist (it (string-to-list "#$%&*+<=>@^|~:"))
       (modify-syntax-entry it "." st))
 
+    ;; `.' joins identifier components: foo.bar is one symbol
+    (modify-syntax-entry ?. "_" st)
+
     ;; Whitespace is whitespace
     (modify-syntax-entry ?\  " " st)
     (modify-syntax-entry ?\t " " st)
