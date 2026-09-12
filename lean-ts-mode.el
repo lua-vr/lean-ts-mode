@@ -33,8 +33,9 @@
 (require 'lean-ts-server)
 (require 'lean-ts-infoview)
 (require 'lean-ts-lake)
-(require 'lean-ts-mathlib)
 (require 'lean-ts-loogle)
+(require 'lean-ts-math)
+(require 'lean-ts-math-org)
 (require 'lean-ts-marginalia)
 (require 'treesit)
 
