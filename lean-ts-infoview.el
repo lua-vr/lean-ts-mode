@@ -271,7 +271,7 @@
 (cl-defmethod lean-ts-infoview--dispatcher
   (_ (_ (eql applyEdit)) params)
   (cl-destructuring-bind (&key te) params
-    (eglot--apply-workspace-edit te 'lean-ts-infoview)))
+    (eglot--apply-workspace-edit (eglot-current-server) te 'lean-ts-infoview)))
 
 (cl-defmethod lean-ts-infoview--dispatcher
   (_ (_ (eql showDocument)) params)
