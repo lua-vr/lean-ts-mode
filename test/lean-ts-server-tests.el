@@ -22,6 +22,11 @@
   "Seconds to wait for the server to connect and to answer a request.
 Generous, since connecting may include building the plugin.")
 
+(defvar lean-ts-server-tests-toolchain nil
+  "If non-nil, the \"lean-toolchain\" written into each test project.
+Without one the project uses elan's default toolchain, which must
+then be installed.")
+
 ;; Eglot never manages buffers in `fundamental-mode' (see
 ;; `eglot-current-server'), and `lean-ts-mode' needs the tree-sitter
 ;; grammar and the infoview's dependencies, which these tests do not
@@ -67,9 +72,10 @@ only there.  Its buffer is named after the project, i.e. DIR."
                            (buffer-list))
                           "\n")))))))
 
-(ert-deftest lean-ts-server-tests-plugin-starts ()
-  "The server starts with the plugin loaded, and the plugin answers requests."
-  (skip-unless (and (executable-find "lean") (executable-find "lake")))
+(defun lean-ts-server-tests--call-with-server (source fn)
+  "Open SOURCE as a file of a fresh Lake project and call FN with its server.
+FN runs in the file's buffer, managed by a server started as
+`eglot-server-programs' says, with the plugin."
   (let* ((dir (file-name-as-directory
                (make-temp-file "lean-ts-server-test" t)))
          (default-directory dir)
@@ -81,7 +87,10 @@ only there.  Its buffer is named after the project, i.e. DIR."
     (unwind-protect
         (progn
           (with-temp-file "lakefile.toml" (insert "name = \"test\"\n"))
-          (with-temp-file "Test.lean" (insert lean-ts-server-tests--source))
+          (when lean-ts-server-tests-toolchain
+            (with-temp-file "lean-toolchain"
+              (insert lean-ts-server-tests-toolchain "\n")))
+          (with-temp-file "Test.lean" (insert source))
           (setq buffer (find-file-noselect (expand-file-name "Test.lean" dir)))
           (with-current-buffer buffer
             (lean-ts-server-tests-mode)
@@ -105,17 +114,8 @@ only there.  Its buffer is named after the project, i.e. DIR."
             ;; A server that fails to load the plugin exits at once
             ;; ("error loading plugin, ..."), so a request fails with
             ;; "Server died" rather than silently falling back.
-            (let ((names (lean-ts-server-tests--symbol-names
-                          (lean-ts-server-tests--with-stderr dir
-                            (jsonrpc-request
-                             server :textDocument/documentSymbol
-                             (list :textDocument
-                                   (eglot--TextDocumentIdentifier))
-                             :timeout lean-ts-server-tests-timeout)))))
-              (should (member "foo" names))
-              (should (member "qux" names))
-              ;; The declarations that `macro' generates are internal.
-              (should (equal (sort names #'string<) '("foo" "qux"))))
+            (lean-ts-server-tests--with-stderr dir
+              (funcall fn server))
             (should (jsonrpc-running-p server))))
       (when (and server (jsonrpc-running-p server))
         (ignore-errors (eglot-shutdown server)))
@@ -123,6 +123,67 @@ only there.  Its buffer is named after the project, i.e. DIR."
         (with-current-buffer buffer (set-buffer-modified-p nil))
         (kill-buffer buffer))
       (delete-directory dir t))))
+
+(ert-deftest lean-ts-server-tests-plugin-starts ()
+  "The server starts with the plugin loaded, and the plugin answers requests."
+  (skip-unless (and (executable-find "lean") (executable-find "lake")))
+  (lean-ts-server-tests--call-with-server
+   lean-ts-server-tests--source
+   (lambda (server)
+     (let ((names (lean-ts-server-tests--symbol-names
+                   (jsonrpc-request
+                    server :textDocument/documentSymbol
+                    (list :textDocument (eglot--TextDocumentIdentifier))
+                    :timeout lean-ts-server-tests-timeout))))
+       (should (member "foo" names))
+       (should (member "qux" names))
+       ;; The declarations that `macro' generates are internal.
+       (should (equal (sort names #'string<) '("foo" "qux")))))))
+
+(ert-deftest lean-ts-server-tests-try-tactics ()
+  "`$/lean-ts/tryTactics' runs each tactic on the goal at the position."
+  (skip-unless (and (executable-find "lean") (executable-find "lake")))
+  (lean-ts-server-tests--call-with-server
+   "example (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
+  constructor
+  exact hp
+  exact hq
+"
+   (lambda (server)
+     (let* ((result (jsonrpc-request
+                     server :$/lean-ts/tryTactics
+                     (list :textDocument (eglot--TextDocumentIdentifier)
+                           :position '(:line 1 :character 2)
+                           :tactics ["constructor"
+                                     "exact ⟨hp, hq⟩"
+                                     "exact hq"
+                                     "constructor\n· exact hp\n· exact hp"
+                                     "exact ("])
+                     :timeout lean-ts-server-tests-timeout))
+            (attempts (plist-get result :attempts)))
+       (should (= (length (plist-get result :goalsBefore)) 1))
+       (should (= (length attempts) 5))
+       (pcase-let ((`[,split ,closed ,wrong ,nested ,unparsable] attempts))
+         (should (= (length (plist-get split :goals)) 2))
+         (should (equal (plist-get split :messages) []))
+         (should (equal (plist-get closed :goals) []))
+         (should (equal (plist-get closed :messages) []))
+         ;; A failing tactic reports its error and no goals.
+         (should-not (plist-get wrong :goals))
+         (should (equal (plist-get (aref (plist-get wrong :messages) 0)
+                                   :severity)
+                        "error"))
+         ;; As in a file, an error inside `·' closes its goal with `sorry'.
+         (should (equal (plist-get nested :goals) []))
+         (should-not (plist-get unparsable :goals))
+         (should (= (length (plist-get unparsable :messages)) 1))
+         ;; Positions are relative to the attempt's own text.
+         (let ((m (aref (plist-get unparsable :messages) 0)))
+           (should (equal (list (plist-get m :line) (plist-get m :character))
+                          '(0 7))))
+         (let ((m (aref (plist-get nested :messages) 0)))
+           (should (equal (list (plist-get m :line) (plist-get m :character))
+                          '(2 2)))))))))
 
 (provide 'lean-ts-server-tests)
 ;;; lean-ts-server-tests.el ends here

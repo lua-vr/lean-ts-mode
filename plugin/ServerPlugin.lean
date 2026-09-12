@@ -1,6 +1,7 @@
 import Lean.Server.Requests
 import Lean.Elab.BuiltinCommand
 import Lean.Elab.Declaration
+import ToolPlugin.TryTactics
 
 open Lean Server RequestM Lsp Elab
 

@@ -1,0 +1,31 @@
+{"goalsBefore": ["p q : Prop\nhp : p\nhq : q\n⊢ p ∧ q"],
+ "attempts":
+ [{"tactic": "constructor",
+   "messages": [],
+   "goals":
+   ["case left\np q : Prop\nhp : p\nhq : q\n⊢ p",
+    "case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]},
+  {"tactic": "exact ⟨hp, hq⟩", "messages": [], "goals": []},
+  {"tactic": "exact hq",
+   "messages":
+   [{"severity": "error",
+     "message":
+     "Type mismatch\n  hq\nhas type\n  q\nbut is expected to have type\n  p ∧ q",
+     "line": 0,
+     "character": 0}]}]}
+{"goalsBefore":
+ ["case left\np q : Prop\nhp : p\nhq : q\n⊢ p",
+  "case right\np q : Prop\nhp : p\nhq : q\n⊢ q"],
+ "attempts":
+ [{"tactic": "exact hp",
+   "messages": [],
+   "goals": ["case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]},
+  {"tactic": "exact hq",
+   "messages":
+   [{"severity": "error",
+     "message":
+     "Type mismatch\n  hq\nhas type\n  q\nbut is expected to have type\n  p",
+     "line": 0,
+     "character": 0}]},
+  {"tactic": "all_goals assumption", "messages": [], "goals": []}]}
+{"error": "no tactic goals at this position"}

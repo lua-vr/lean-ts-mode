@@ -1,7 +1,17 @@
 name = "plugin"
 version = "0.1.0"
 defaultTargets = ["ServerPlugin"]
+testDriver = "tooltest"
 
 [[lean_lib]]
 name = "ServerPlugin"
+# One library, so one `--plugin`: `ServerPlugin` imports the tool modules, whose initializers
+# its own then runs.
+globs = ["ServerPlugin", "ToolPlugin.+"]
 defaultFacets = ["shared"]
+
+# `lake test`; see `ToolTest/Main.lean`.
+[[lean_exe]]
+name = "tooltest"
+root = "ToolTest.Main"
+needs = ["ServerPlugin:shared"]

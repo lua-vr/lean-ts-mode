@@ -1,0 +1,27 @@
+{"goalsBefore": ["⊢ 1 + 1 = 2"],
+ "attempts":
+ [{"tactic": "exact bar", "messages": [], "goals": []},
+  {"tactic": "exact A.bar", "messages": [], "goals": []}]}
+{"goalsBefore": ["⊢ 1 + 1 = 2"],
+ "attempts": [{"tactic": "exact bar", "messages": [], "goals": []}]}
+{"goalsBefore":
+ ["⊢ @Eq.{1} Nat\n    (@HAdd.hAdd.{0, 0, 0} Nat Nat Nat (@instHAdd.{0} Nat instAddNat)\n      (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1)))\n      (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))))\n    (@OfNat.ofNat.{0} Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))"],
+ "attempts":
+ [{"tactic": "skip",
+   "messages": [],
+   "goals":
+   ["⊢ @Eq.{1} Nat\n    (@HAdd.hAdd.{0, 0, 0} Nat Nat Nat (@instHAdd.{0} Nat instAddNat)\n      (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1)))\n      (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))))\n    (@OfNat.ofNat.{0} Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))"]}]}
+{"goalsBefore":
+ ["⊢ List.foldl (fun x1 x2 => x1 + x2) 0 (List.range 2000) = 1999000"],
+ "attempts":
+ [{"tactic": "decide",
+   "messages":
+   [{"severity": "error",
+     "message":
+     "(deterministic) timeout at `isDefEq`, maximum number of heartbeats (1) has been reached\n\nNote: Use `set_option maxHeartbeats <num>` to set the limit.\n\nHint: Additional diagnostic information may be available using the `set_option diagnostics true` command.",
+     "line": 0,
+     "character": 0}]},
+  {"tactic": "skip",
+   "messages": [],
+   "goals":
+   ["⊢ List.foldl (fun x1 x2 => x1 + x2) 0 (List.range 2000) = 1999000"]}]}
