@@ -25,7 +25,41 @@
 ;;; Code:
 
 (require 'eglot)
+(require 'xdg)
 (require 'lean-ts-data)
+
+;;; Server plugin
+
+;; A Lean plugin's compiled library is only ABI-compatible with the
+;; exact Lean version that built it; loading a mismatched one can
+;; silently crash the server.  The plugin is therefore built on demand,
+;; once per Lean version (and per revision of its sources), into
+;; `lean-ts-server-plugin-directory'.
+
+(defconst lean-ts-server--plugin-source-directory
+  (expand-file-name "plugin/" (file-name-directory
+                               (or load-file-name (buffer-file-name))))
+  "Directory holding the Lake project of the server plugin.")
+
+(defcustom lean-ts-server-plugin-directory
+  (expand-file-name "lean-ts-mode/plugin/"
+                    (or (xdg-cache-home) user-emacs-directory))
+  "Directory in which the server plugin is built and stored.
+It holds one Lake build directory per Lean version, named after
+the version, and the resulting libraries."
+  :type 'directory
+  :group 'eglot)
+
+(defcustom lean-ts-server-plugin-auto-build t
+  "Whether to build the server plugin when none matches the Lean version.
+If non-nil, starting the server waits for the build to finish,
+and fails if the build fails.  If nil, a server for which no
+plugin has been built starts without it."
+  :type 'boolean
+  :group 'eglot)
+
+(defvar lean-ts-server--plugin-builds (make-hash-table :test #'equal)
+  "Table from plugin library paths to the processes building them.")
 
 (defun lean-ts--lean-version (&optional dir)
   "Return the Lean version string reported by \"lean --version\" in DIR.
@@ -35,27 +69,172 @@ Return nil if `lean' can't be run or its version can't be parsed."
       (with-temp-buffer
         (when (zerop (call-process "lean" nil t nil "--version"))
           (goto-char (point-min))
-          (when (re-search-forward
-                 "version \\([0-9]+\\.[0-9]+\\.[0-9]+\\(?:-rc[0-9]+\\)?\\)" nil t)
+          ;; E.g. "4.22.0", "4.23.0-rc2", "4.24.0-nightly-2025-09-01".
+          (when (re-search-forward "version \\([0-9][^, \n]*\\)" nil t)
             (match-string 1)))))))
 
-(defun lean-ts-server-plugin-path (&optional dir)
-  "Path to the prebuilt server plugin matching the Lean version active in DIR.
+(defun lean-ts-server--plugin-source-files ()
+  "Return the plugin's source files, relative to its source directory.
+Dot files and directories (among them the Lake build directory)
+and the plugin's own \"lean-toolchain\" are excluded; the latter
+is supplied separately for each build."
+  (let ((default-directory lean-ts-server--plugin-source-directory))
+    (sort (seq-remove
+           (lambda (f)
+             (or (string-match-p "\\(?:\\`\\|/\\)\\." f)
+                 (equal f "lean-toolchain")))
+           (mapcar #'file-relative-name
+                   (directory-files-recursively
+                    "." "" nil
+                    (lambda (d)
+                      (not (string-prefix-p "." (file-name-nondirectory d)))))))
+          #'string<)))
 
-The plugin is only built for a handful of recent stable Lean
-releases (see the \"plugin\" Makefile target), each as its own
-.so tagged with the release it was built against, since a
-plugin's compiled code is only ABI-compatible with the exact
-Lean version that built it.  Return nil, rather than a
-version-mismatched path, when DIR's Lean version has no
-matching prebuilt plugin -- loading a mismatched plugin can
-silently crash the server."
-  (when-let* ((version (lean-ts--lean-version dir))
-              (path (expand-file-name
-                     (format "plugin/libServerPlugin-v%s.so" version)
-                     lean-ts-data-directory))
-              ((file-exists-p path)))
-    path))
+(defun lean-ts-server--plugin-source-hash ()
+  "Return a short hash identifying the current plugin sources."
+  (let ((default-directory lean-ts-server--plugin-source-directory))
+    (with-temp-buffer
+      (dolist (f (lean-ts-server--plugin-source-files))
+        (insert f "\0")
+        (goto-char (point-max))
+        (insert-file-contents-literally f)
+        (goto-char (point-max)))
+      (substring (secure-hash 'sha1 (current-buffer)) 0 12))))
+
+(defconst lean-ts-server--plugin-library "libplugin_ServerPlugin.so"
+  "File name of the plugin library, as Lake builds it.
+Lean derives the name of the plugin's initializer from the file
+name (\"initialize_plugin_ServerPlugin\"), so the library must keep
+this name when stored.")
+
+(defun lean-ts-server--plugin-store-regexp (version)
+  "Return a regexp matching the names of stored plugins for Lean VERSION.
+The hash is matched exactly, so that the pattern for, say, 4.35.0
+does not match the directories for 4.35.0-rc1."
+  (format "\\`lib-v%s-[0-9a-f]\\{12\\}\\'" (regexp-quote version)))
+
+(defun lean-ts-server--plugin-file (version)
+  "Return the path of the plugin library for Lean VERSION.
+The library lies in a directory whose name records VERSION and the
+hash of the plugin sources, so that a change of the sources
+invalidates earlier builds; the file name itself is fixed, see
+`lean-ts-server--plugin-library'."
+  (expand-file-name
+   lean-ts-server--plugin-library
+   (expand-file-name (format "lib-v%s-%s" version
+                             (lean-ts-server--plugin-source-hash))
+                     lean-ts-server-plugin-directory)))
+
+(defun lean-ts-server-plugin-build (dir &optional callback)
+  "Build the server plugin for the Lean version active in DIR.
+
+The build runs asynchronously, in a copy of the plugin sources
+under `lean-ts-server-plugin-directory', with the toolchain named
+by DIR's \"lean-toolchain\" file, or, if there is none, the
+release matching the Lean version.  On success, call CALLBACK
+with the path of the library.  Return the build process.
+
+Interactively, build for the current project."
+  (interactive
+   (list (if-let* ((p (project-current))) (project-root p) default-directory)
+         (lambda (so)
+           (message "lean-ts: built %s; restart the server with `M-x eglot' \
+to load it" so))))
+  (let* ((dir (expand-file-name dir))
+         (version (or (lean-ts--lean-version dir)
+                      (user-error "Cannot determine the Lean version in %s" dir)))
+         (so (lean-ts-server--plugin-file version))
+         (build-dir (file-name-as-directory
+                     (expand-file-name (concat "v" version)
+                                       lean-ts-server-plugin-directory)))
+         (project-toolchain (expand-file-name "lean-toolchain" dir))
+         (running (gethash so lean-ts-server--plugin-builds)))
+    (if (process-live-p running)
+        running
+      ;; Copy the sources, pinning the toolchain of the build to DIR's.
+      (let ((default-directory lean-ts-server--plugin-source-directory))
+        (dolist (f (lean-ts-server--plugin-source-files))
+          (let ((target (expand-file-name f build-dir)))
+            (make-directory (file-name-directory target) t)
+            (copy-file f target t))))
+      (if (file-exists-p project-toolchain)
+          (copy-file project-toolchain
+                     (expand-file-name "lean-toolchain" build-dir) t)
+        (with-temp-file (expand-file-name "lean-toolchain" build-dir)
+          (insert "leanprover/lean4:v" version "\n")))
+      (let* ((default-directory build-dir)
+             (buffer (get-buffer-create
+                      (format "*lean-ts-plugin-build v%s*" version)))
+             (proc
+              (progn
+                (with-current-buffer buffer
+                  (let ((inhibit-read-only t))
+                    (erase-buffer)
+                    (insert (format "Building the server plugin for Lean %s in %s\n\n"
+                                    version build-dir))))
+                (make-process
+                 :name (format "lean-ts-plugin-build-v%s" version)
+                 :buffer buffer
+                 :command (list "lake" "build")
+                 :connection-type 'pipe
+                 :noquery t
+                 :sentinel
+                 (lambda (proc _event)
+                   (unless (process-live-p proc)
+                     (remhash so lean-ts-server--plugin-builds)
+                     (if (not (zerop (process-exit-status proc)))
+                         (message "lean-ts: building the server plugin for Lean %s \
+failed; see buffer %s" version (buffer-name (process-buffer proc)))
+                       ;; Remove libraries built from earlier plugin sources.
+                       (dolist (old (directory-files
+                                     lean-ts-server-plugin-directory t
+                                     (lean-ts-server--plugin-store-regexp
+                                      version)))
+                         (unless (equal old (directory-file-name
+                                             (file-name-directory so)))
+                           (delete-directory old t)))
+                       (make-directory (file-name-directory so) t)
+                       (copy-file (expand-file-name
+                                   (concat ".lake/build/lib/"
+                                           lean-ts-server--plugin-library)
+                                   build-dir)
+                                  so t)
+                       (when callback (funcall callback so)))))))))
+        (puthash so proc lean-ts-server--plugin-builds)
+        (message "lean-ts: building the server plugin for Lean %s..." version)
+        proc))))
+
+(defun lean-ts-server--plugin-wait (so proc version)
+  "Wait until PROC, the build of the plugin library SO, has finished.
+Return SO if the build produced it; otherwise signal an error.
+The build is considered finished once its sentinel has removed it
+from `lean-ts-server--plugin-builds'.  Quitting stops the wait,
+not the build, which a later call can wait for again."
+  (let ((reporter (make-progress-reporter
+                   (format "lean-ts: building the server plugin for Lean %s..."
+                           version))))
+    (while (eq (gethash so lean-ts-server--plugin-builds) proc)
+      (accept-process-output proc 0.2)
+      (progress-reporter-update reporter))
+    (if (file-exists-p so)
+        (progn (progress-reporter-done reporter) so)
+      (error "Building the server plugin for Lean %s failed; see buffer %s \
+\(set `lean-ts-server-plugin-auto-build' to nil to start the server without it)"
+             version (buffer-name (process-buffer proc))))))
+
+(defun lean-ts-server-plugin-path (&optional dir)
+  "Return the path of the server plugin for the Lean version active in DIR.
+If no such plugin has been built and `lean-ts-server-plugin-auto-build'
+is non-nil, build it and wait for the build to finish, signaling an
+error if it fails.  Return nil if the Lean version in DIR cannot be
+determined, or if the plugin is missing and auto-building is off."
+  (let ((dir (or dir default-directory)))
+    (when-let* ((version (lean-ts--lean-version dir)))
+      (let ((so (lean-ts-server--plugin-file version)))
+        (cond ((file-exists-p so) so)
+              (lean-ts-server-plugin-auto-build
+               (lean-ts-server--plugin-wait
+                so (lean-ts-server-plugin-build dir) version)))))))
 
 ;; Eglot subclass definition
 (defclass lean-ts-eglot-server (eglot-lsp-server) ()
@@ -113,18 +292,18 @@ silently crash the server."
     ;; Report them to Flymake
     (funcall report-fn diags)))
 
-;; Setup Eglot
-(add-to-list 'eglot-server-programs
-             `(lean-ts-mode
-               . ,(lambda (_interactive project)
-                    (let ((plugin (lean-ts-server-plugin-path
-                                   (and project (project-root project)))))
-                      `(lean-ts-eglot-server "lake" "serve")))))
-                        ;; ,@(when plugin (list "--" "--plugin" plugin)))))))
+;; Setup Eglot.  `setf' on `alist-get' adds the entry if it is missing
+;; (as in a fresh Emacs) and replaces it otherwise.
+(setf (alist-get 'lean-ts-mode eglot-server-programs)
+      (lambda (_interactive project)
+        (let ((plugin (lean-ts-server-plugin-path
+                       (and project (project-root project)))))
+          `(lean-ts-eglot-server "lake" "serve"
+                                 ,@(when plugin (list "--" "--plugin" plugin))))))
 
 (add-to-list 'eglot-semantic-token-types "leanSorryLike")
 
-(defface eglot-semantic-leanSorryLike-face
+(defface eglot-semantic-leanSorryLike
   '((t (:inherit font-lock-warning-face)))
   "Face for painting a `leanSorryLike' LSP semantic token."
   :group 'eglot-semantic-fontification)

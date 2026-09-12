@@ -59,7 +59,12 @@ where
                 | _ =>
                   let stx10 := stx[1][0]
                   (stx10.isIdOrAtom?.getD "<unknown>", stx10)
-            if let some selRange := selection.getRange? then
+            -- Declarations that a command elaborator generates under a
+            -- name of its own (the parser `commandMkdef_` of a `macro`, the
+            -- auxiliary definition of its `macro_rules`, ...) have a
+            -- non-canonical name; skip those, but keep declarations whose
+            -- name the user wrote, even inside a macro expansion.
+            if let some selRange := selection.getRange? (canonicalOnly := true) then
               let sym := DocumentSymbol.mk {
                 name := name
                 kind := SymbolKind.method
