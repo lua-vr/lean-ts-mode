@@ -25,7 +25,6 @@
 ;;; Code:
 
 (require 'project)
-(require 'magit)
 
 (defvar lean-ts-lake-command "lake"
   "The command to run Lake.")
@@ -47,6 +46,23 @@
   "Run `lake exe cache get` in the project root."
   (interactive)
   (lean-ts-lake "exe cache get"))
+
+(defun lean-ts-lake--current-file ()
+  "Return the file of the current buffer, relative to the project root."
+  (unless buffer-file-name
+    (user-error "Buffer is not visiting a file"))
+  (shell-quote-argument
+   (file-relative-name buffer-file-name (project-root (project-current t)))))
+
+(defun lean-ts-lake-build-file ()
+  "Run `lake build` for the file visited by the current buffer."
+  (interactive)
+  (lean-ts-lake (concat "build " (lean-ts-lake--current-file))))
+
+(defun lean-ts-lake-cache-get-file ()
+  "Run `lake exe cache get` for the file visited by the current buffer."
+  (interactive)
+  (lean-ts-lake (concat "exe cache get " (lean-ts-lake--current-file))))
 
 (provide 'lean-ts-lake)
 ;;; lean-ts-lake.el ends here
