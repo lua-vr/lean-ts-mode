@@ -23,8 +23,8 @@
 ;; Elaboration progress indicator, after the task gutter of the VSCode
 ;; extension (vscode-lean4/src/taskgutter.ts): the lines the server
 ;; reports as still being processed through `$/lean/fileProgress' get
-;; an orange bar, or a red one where processing stopped with a fatal
-;; error.  `lean-ts-marginalia-mode' toggles it, and the bar goes in a
+;; a bar, colored like diff-hl's changed lines, or like its deleted
+;; ones where processing stopped with a fatal error.  `lean-ts-marginalia-mode' toggles it, and the bar goes in a
 ;; fringe or a margin, see `lean-ts-marginalia-progress-indicator'.
 
 ;;; Code:
@@ -41,7 +41,7 @@
 
 ;;;; Elaboration progress
 
-(defcustom lean-ts-marginalia-progress-indicator 'left-margin
+(defcustom lean-ts-marginalia-progress-indicator 'left-fringe
   "Where `lean-ts-marginalia-mode' shows the bar marking the lines Lean
 is still processing.  Fringes are not available on text terminals, use
 a margin there.  The margin is widened as needed when the mode is
@@ -63,11 +63,11 @@ drawn together."
   :type 'number)
 
 (defface lean-ts-marginalia-processing
-  '((t :foreground "orange"))
+  '((t :foreground "gold"))
   "Face of the progress indicator on lines Lean is still processing.")
 
 (defface lean-ts-marginalia-fatal-error
-  '((t :foreground "red"))
+  '((t :foreground "firebrick"))
   "Face of the progress indicator on lines where Lean stopped processing.")
 
 (when (fboundp 'define-fringe-bitmap)
