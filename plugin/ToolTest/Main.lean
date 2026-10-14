@@ -7,8 +7,12 @@ Runs each `ToolTest/cases/<name>.lean` against `lean --server` with the plugin l
 compares the output with `<name>.lean.expected.out`.
 
 Cases use the directives of Lean's own interactive tests (`Lean.Server.Test.Runner`), plus
-`--^ $/lean-ts/tryTactics: <params>`, which sends the request at the position of `^` and prints
-its result, or `{"error": <message>}` if it fails.
+`--^ $/lean-ts/tryTactics: <params>`, which sends the request at the position of `^` (or of `--`,
+with `⬑` instead of `^`) and prints its result, or `{"error": <message>}` if it fails.
+
+While waiting for its response, the request reads and drops the server's notifications, among them
+diagnostics; so a `collectDiagnostics` for the same version may miss some.  `Safety.lean` collects
+them after an edit instead.
 
 Usage: `lake test [-- [--update] [<name>...]]`.  `--update` overwrites the expected outputs.
 Produced outputs are kept in `.lake/tooltest/`.
@@ -41,11 +45,12 @@ def processTryTactics : RunnerM Unit := do
     | .error msg => Json.mkObj [("error", msg)]
   IO.eprintln out.pretty
 
-/-- `processLine`, handling `--^ $/lean-ts/tryTactics` directives itself. -/
+/-- `processLine`, handling `--^ $/lean-ts/tryTactics` directives itself.  As in
+`Lean.Server.Test.Runner`, `--⬑` targets the column of `--` instead of `^`. -/
 def processLine' (line : String) : RunnerM Unit := do
   let [ws, directive] := line.split "--" |>.toStringList
     | processLine line
-  unless directive.front == '^' do
+  unless directive.front == '^' || directive.front == '⬑' do
     return ← processLine line
   let body := directive.drop 1
   let colon := body.find ':'
@@ -53,8 +58,8 @@ def processLine' (line : String) : RunnerM Unit := do
   unless method == tryTacticsMethod do
     return ← processLine line
   let params := if h : ¬colon.IsAtEnd then body.sliceFrom (colon.next h) |>.trimAscii.copy else "{}"
-  let pos : Lsp.Position :=
-    { line := (← get).lastActualLineNo, character := (ws.rawEndPos + "--").byteIdx }
+  let character := if directive.front == '⬑' then ws.rawEndPos.byteIdx else (ws.rawEndPos + "--").byteIdx
+  let pos : Lsp.Position := { line := (← get).lastActualLineNo, character }
   modify fun s => { s with pos, method, params }
   processTryTactics
   skipLineWithDirective

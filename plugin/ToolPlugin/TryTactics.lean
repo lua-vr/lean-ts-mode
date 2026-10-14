@@ -1,22 +1,27 @@
 import Lean.Server.FileWorker.RequestHandling
+import ToolPlugin.Upstream
 
 /-!
 # `$/lean-ts/tryTactics`
 
-Runs several tactic scripts at one position of a document, in parallel, without editing it.
+Runs several tactic scripts or commands at one position of a document, in parallel, without editing
+the document or touching its elaboration.
 
-Each attempt starts from the goals that `$/lean/plainGoal` would show at the position, taken
-from the info tree of the elaborated snapshot.  Attempts run on dedicated threads, each in
-its own copy of the elaboration state, and the request answers once all of them are done.
+Each attempt is elaborated as if the document's text ended with the attempt at the position.  How
+depends on the position:
+* In the tactic block of a declaration, after its first step, the attempt starts from the last
+  tactic state that the document's incremental elaboration saved before the position (see
+  `findTacticResumePoint?`).  The text from that state to the position, usually none, is parsed and
+  elaborated again, followed by the attempt, on a thread of its own and in its own copy of the
+  state.  The request waits until the document has elaborated the steps before the position.
+* Elsewhere, the language processor elaborates the text from the start of the command containing
+  the position; at column 0 after the command, from its end, so that attempts are commands.
 
-Differences from elaborating the text in place:
-* the goal is chosen by `findGoalsAt?`, not by where the parser would put the text;
-* elaborator state that the info tree does not record (pending synthetic metavariables,
-  the next macro scope) starts fresh;
-* linters do not run.
+Nothing after the attempt is elaborated: neither the rest of an enclosing tactic block, nor linters
+or the kernel check in a tactic block.
 -/
 
-open Lean Elab Server Lsp RequestM
+open Lean Elab Server Lsp RequestM Language Lean.Language.Lean LeanTs.Upstream
 
 namespace LeanTs.TryTactics
 
@@ -25,10 +30,12 @@ namespace LeanTs.TryTactics
 structure Params where
   textDocument   : TextDocumentIdentifier
   position       : Lsp.Position
-  /-- Tactic scripts; each may span several lines, indented relative to its first line. -/
+  /-- Tactic scripts or commands; each may span several lines, indented relative to its first
+  line. -/
   tactics        : Array String
-  /-- Per attempt, in thousands as in `set_option maxHeartbeats`; defaults to the option in
-  effect at the position. -/
+  /-- In thousands, as in `set_option maxHeartbeats`; defaults to the option in effect at the
+  position.  In a tactic block it limits each attempt, together with the text elaborated again
+  before it; elsewhere the elaboration of the command. -/
   maxHeartbeats? : Option Nat := none
   deriving FromJson, ToJson
 
@@ -44,107 +51,224 @@ structure AttemptMessage where
 
 structure Attempt where
   tactic   : String
+  /-- The messages from the position on, linter warnings and `#check` output included, and at `0:0`
+  those on syntax that starts before the position and extends into the attempt, such as a timeout
+  of the enclosing `by`; not `unsolved goals` there, nor silent ones. -/
   messages : Array AttemptMessage
-  /-- Remaining goals; `none` if the attempt failed with an error. -/
+  /-- The goals the goal view shows at the end of the attempt, so after a failing tactic those
+  before it; absent if there are none, as outside a tactic block, and if the attempt does not parse
+  in a tactic block. -/
   goals?   : Option (Array String)
   deriving FromJson, ToJson
 
 structure Result where
-  goalsBefore : Array String
-  attempts    : Array Attempt
+  /-- Where the elaboration of the attempts started: the position itself, an earlier step of its
+  tactic block, or the start of the command containing it. -/
+  elaboratedFrom : Lsp.Position
+  attempts       : Array Attempt
   deriving FromJson, ToJson
 
 -- todo: add benchmarks to test improvements
 
--- todo: how it plays with incremental elaboration? could a elaboration state saved just before the insertion point, inside the tactic, be used?
-
--- todo: instead of doing this, parse and append the syntax itself?
-
-/-- `by` followed by `tac`, indented so that its lines form one tactic sequence. -/
-private def wrap (tac : String) : String :=
-  "by\n" ++ "\n".intercalate (tac.trimAscii.copy.splitOn "\n" |>.map ("  " ++ ·))
-
 private def severityName : MessageSeverity → String
   | .error => "error" | .warning => "warning" | .information => "information"
 
--- todo: instead of this, save position info in the parsed syntax, relative to the string the model sent, and perhaps report it in a pretty way, with the line itself and a marker for the column
+/-- The goals of the results of `goalsAt?`, printed as `$/lean/plainGoal` prints them. -/
+private def ppGoalsAt (rs : List GoalsAtResult) : IO (Array String) := do
+  let mut out := #[]
+  for { ctxInfo := ci, tacticInfo := ti, useAfter, .. } in rs do
+    let ci := { ci with mctx := if useAfter then ti.mctxAfter else ti.mctxBefore }
+    let goals := if useAfter then ti.goalsAfter else ti.goalsBefore
+    out := out ++ (← ci.runMetaM {} <| goals.toArray.mapM fun g => return toString (← Meta.ppGoal g))
+  return out
 
-/-- Line 1 of the wrapped text is `by`; the attempt's lines are indented by two. -/
-private def unwrapPos (line column : Nat) : Nat × Nat := (line - 2, column - 2)
+private def errorAttempt (tac message : String) : Attempt :=
+  { tactic := tac, goals? := none,
+    messages := #[{ severity := "error", line := 0, character := 0, message }] }
 
-private def toAttemptMessage (m : Message) : IO AttemptMessage := do
-  let (line, character) := unwrapPos m.pos.line m.pos.column
-  return { severity := severityName m.severity, line, character,
-           message := (← m.data.toString).trimAscii.copy }
+/--
+The text of attempt `tac` to insert at `pos` of `text`.  Its lines after the first are indented
+like the text before `pos` on its line if that is blank, and to the column of `pos` otherwise; so
+the column of a position in the attempt is relative to `pos` on every line.
+-/
+private def indentAttempt (text : FileMap) (pos : String.Pos.Raw) (tac : String) : String :=
+  let column := (text.toPosition pos).column
+  let linePrefix := String.Pos.Raw.extract text.source (text.lineStart (text.toPosition pos).line) pos
+  let indent := if linePrefix.all Char.isWhitespace then linePrefix else "".pushn ' ' column
+  match tac.trimAscii.copy.splitOn "\n" with
+  | [] => ""
+  | line :: lines => "\n".intercalate (line :: lines.map (indent ++ ·))
 
-/-- A parse error from `runParserCategory`, of the form `<file>:<line>:<column>: <message>`. -/
-private def parseErrorMessage (e : String) : AttemptMessage :=
-  match e.splitOn ":" with
-  | _ :: l :: c :: rest@(_ :: _) =>
-    let (line, character) := unwrapPos l.toNat! c.toNat!
-    { severity := "error", line, character, message := (":".intercalate rest).trimAscii.copy }
-  | _ => { severity := "error", line := 0, character := 0, message := e }
+/--
+Document `doc` with its text after `pos` replaced by attempt `tac`, and the end of the attempt.  A
+newline follows the attempt; it puts the end of the attempt into the trailing whitespace of its
+last token, where `goalsAt?` shows the goals after it.
+-/
+private def insertAttempt (doc : DocumentMeta) (pos : String.Pos.Raw) (tac : String) :
+    DocumentMeta × String.Pos.Raw :=
+  let src := String.Pos.Raw.extract doc.text.source 0 pos ++ indentAttempt doc.text pos tac
+  ({ doc with text := .ofString (src ++ "\n") }, src.rawEndPos)
 
-/-- Elaborate `tac` against `goals`, starting from `ci` with metavariable context `mctx`. -/
-def runAttempt (ci : ContextInfo) (mctx : MetavarContext) (goals : List MVarId)
-    (maxHeartbeats : Nat) (cancelTk? : Option IO.CancelToken) (tac : String) :
-    IO Attempt := do
-  let src := wrap tac
-  let env := ci.env.setExporting false
-  let stx ← match Parser.runParserCategory env `term src "<attempt>" with
+-- todo: report positions in a pretty way, with the line itself and a marker for the column
+
+/--
+The messages of an attempt inserted at `ins` of `text` and ending at `endPos`, from `msgs`, with
+positions relative to `ins`.
+-/
+private def attemptMessages (msgs : List Message) (text : FileMap) (ins : Lean.Position)
+    (endPos : String.Pos.Raw) : IO (Array AttemptMessage) := do
+  let before (a b : Lean.Position) := a.line < b.line || (a.line == b.line && a.column < b.column)
+  -- Messages at the end of the input, after the newline that follows the attempt, are placed at
+  -- the end of the attempt.
+  let endPosition := text.toPosition endPos
+  let mut messages := #[]
+  -- Silent messages, such as "Goals accomplished!", only repeat the goals reported with them.
+  for m in msgs.filter (!·.isSilent) do
+    let message := (← m.data.toString).trimAscii.copy
+    let severity := severityName m.severity
+    if !before m.pos ins then
+      let pos := if before endPosition m.pos then endPosition else m.pos
+      messages := messages.push
+        { severity, line := pos.line - ins.line, character := pos.column - ins.column, message }
+    -- A message on syntax that starts before the attempt and extends into it, such as a timeout
+    -- reported for the enclosing `by`, is placed at the start of the attempt.  Not `unsolved
+    -- goals`, which only repeats the goals reported with them.
+    else if m.endPos.any (before ins ·) && !message.startsWith "unsolved goals" then
+      messages := messages.push { severity, line := 0, character := 0, message }
+  return messages
+
+/-! ## In a tactic block -/
+
+/--
+Elaborates attempt `tac` inserted at `pos` of document `doc` from the saved tactic state of `rp`:
+parses the text from where `rp` resumes as a tactic sequence and runs it on the state's goals.
+-/
+def resumeAttempt (doc : DocumentMeta) (rp : TacticResumePoint) (pos : String.Pos.Raw)
+    (maxHeartbeats? : Option Nat) (cancelTk : IO.CancelToken) (tac : String) : IO Attempt := do
+  let (newDoc, endPos) := insertAttempt doc pos tac
+  let text := newDoc.text
+  let ins := doc.text.toPosition pos
+  let ci := rp.ctxInfo
+  let s := rp.state
+  let ictx := newDoc.mkInputContext
+  let pmctx := {
+    env := s.term.«meta».core.env, options := ci.options
+    currNamespace := ci.currNamespace, openDecls := ci.openDecls }
+  let stx ← match runParserAt Parser.Tactic.tacticSeq ictx pmctx (rp.resumeAt?.getD pos) with
     | .ok stx => pure stx
-    | .error e => return { tactic := tac, goals? := none, messages := #[parseErrorMessage e] }
+    | .error errs =>
+      let messages ← attemptMessages (errs.toList.map fun (p, data) =>
+        { fileName := ictx.fileName, pos := text.toPosition p, data }) text ins endPos
+      return { tactic := tac, goals? := none, messages }
   let opts := Elab.async.set ci.options false
   -- `tryCatchRuntimeEx`, since `try` lets runtime exceptions such as heartbeat timeouts escape.
-  let run : Tactic.TacticM (Option (List MVarId)) :=
+  let run : Tactic.TacticM Unit :=
     tryCatchRuntimeEx
       (do
-        Tactic.evalTactic stx[1]
-        Term.synthesizeSyntheticMVarsNoPostponing
-        return some (← Tactic.getUnsolvedGoals))
-      fun ex => do
-        if isAbortTacticException ex then
-          return some (← Tactic.getUnsolvedGoals)
-        logException ex
-        return none
-  let x : MetaM Attempt := do
-    let goals? ← Term.TermElabM.run' (ctx := { declName? := ci.parentDecl? }) <|
-      run.run { elaborator := .anonymous } |>.run' { goals }
-    let goals? ← goals?.mapM fun gs => gs.toArray.mapM fun g => return toString (← Meta.ppGoal g)
-    let messages ← (← Core.getMessageLog).toList.toArray.mapM (toAttemptMessage ·)
-    return { tactic := tac, goals?, messages }
+        if (← Tactic.getUnsolvedGoals).isEmpty then Tactic.evalTactic stx
+        else Tactic.withMainContext (Tactic.evalTactic stx))
+      fun ex => unless isAbortTacticException ex do logException ex
+  let x : MetaM Unit :=
+    discard <| Term.TermElabM.run (ctx := { declName? := ci.parentDecl? }) (s := s.term.«elab») <|
+      run.run { elaborator := .anonymous } |>.run' s.tactic
   let ctx : Core.Context := {
-    fileName := "<attempt>", fileMap := FileMap.ofString src, options := opts
+    fileName := ictx.fileName, fileMap := text, options := opts
     currNamespace := ci.currNamespace, openDecls := ci.openDecls
-    maxRecDepth := maxRecDepth.get opts, maxHeartbeats, cancelTk? }
-  -- The info tree does not record the frontend's next macro scope; start far above any the
-  -- file has used, so hygienic names introduced here cannot coincide with ones in the goal.
-  let s : Core.State := { env, ngen := ci.ngen, nextMacroScope := firstFrontendMacroScope + 2^40 }
-  (·.1.1) <$> (x.run {} { mctx }).toIO ctx s
+    maxRecDepth := maxRecDepth.get opts, cancelTk? := some cancelTk
+    maxHeartbeats := maxHeartbeats?.map (· * 1000) |>.getD (Core.getMaxHeartbeats opts) }
+  -- The saved state, without the messages, info trees and traces of the step that saved it.
+  let st : Core.State := { s.term.«meta».core.toState with
+    messages := {}, infoState := {}, traceState := {}, snapshotTasks := #[] }
+  let (_, st) ← (x.run {} s.term.«meta».«meta»).toIO ctx st
+  let messages ← attemptMessages st.messages.toList text ins endPos
+  let cci : CommandContextInfo := {
+    env := st.env, fileMap := text, options := opts, ngen := st.ngen
+    currNamespace := ci.currNamespace, openDecls := ci.openDecls }
+  let rs := st.infoState.trees.toList.flatMap fun t =>
+    (InfoTree.context (.commandCtx cci) (t.substitute st.infoState.assignment)).goalsAt? text endPos
+  let goals? ← if rs.isEmpty then pure none else some <$> ppGoalsAt rs
+  return { tactic := tac, messages, goals? }
+
+/-! ## Elsewhere -/
+
+/--
+Reads the result of attempt `tac` from the finished snapshots of the text it was elaborated in.
+`newCmd` is the first command processed, `text` the text, `ins` the position of the attempt and
+`endPos` its end.
+-/
+private def readAttempt (tac : String) (text : FileMap) (ins : Lean.Position)
+    (endPos : String.Pos.Raw) (newCmd : CommandParsedSnapshot) : IO Attempt := do
+  let msgs := (toSnapshotTree newCmd).getAll.toList.flatMap (·.diagnostics.msgLog.toList)
+  let messages ← attemptMessages msgs text ins endPos
+  let goals? ← match (findCmdParsedSnapFrom? text endPos newCmd).get with
+    | none => pure none
+    | some cmd => match (SnapshotTree.findGoalsAt? text (toSnapshotTree cmd.elabSnap) endPos).get with
+      | [] => pure none
+      | rs => some <$> ppGoalsAt rs
+  return { tactic := tac, messages, goals? }
+
+/--
+Elaborates attempt `tac` inserted at `pos` of document `doc` with the language processor, starting
+in the parser and command states `parserState` and `cmdState`.  The processor gets no old snapshots,
+so it cannot cancel any of the document's.
+-/
+def processAttempt (doc : DocumentMeta) (parserState : Parser.ModuleParserState)
+    (cmdState : Command.State) (pos : String.Pos.Raw) (cancelTk : IO.CancelToken) (tac : String) :
+    BaseIO (Task (Except IO.Error Attempt)) := do
+  let (newDoc, endPos) := insertAttempt doc pos tac
+  let t ← processCommands newDoc.mkInputContext parserState cmdState
+  cancelTk.onSet do
+    -- `onSet` also runs its action when the token is dropped.
+    if ← cancelTk.isSet then
+      ({ stx? := none, task := t, cancelTk? := none } : SnapshotTask CommandParsedSnapshot).cancelRec
+  BaseIO.bindTask t fun newCmd => do
+    let finished ← (toSnapshotTree newCmd).waitAll
+    IO.mapTask (t := finished) fun _ =>
+      readAttempt tac newDoc.text (doc.text.toPosition pos) endPos newCmd
+
+/-- `s` with `f` applied to the options of its innermost scope. -/
+private def modifyOptions (s : Command.State) (f : Options → Options) : Command.State :=
+  match s.scopes with
+  | scope :: scopes => { s with scopes := { scope with opts := f scope.opts } :: scopes }
+  | [] => s
+
+/-! ## Request -/
 
 def handle (p : Params) : RequestM (RequestTask Result) := do
   let doc ← readDoc
-  let rc ← read
-  let pos := doc.meta.text.lspPosToUtf8Pos p.position
-  bindTaskCostly (FileWorker.findGoalsAt? doc pos) fun
-    | none | some [] => throw <| .invalidParams "no tactic goals at this position"
-    | some ({ ctxInfo := ci, tacticInfo := ti, useAfter, .. } :: _) => do
-      let (mctx, goals) := if useAfter then (ti.mctxAfter, ti.goalsAfter)
-        else (ti.mctxBefore, ti.goalsBefore)
-      let maxHeartbeats := p.maxHeartbeats?.map (· * 1000) |>.getD (Core.getMaxHeartbeats ci.options)
-      let cancelTk? := some rc.cancelTk.cancelledByCancelRequest
-      let goalsBefore ← { ci with mctx }.runMetaM {} do
-        goals.toArray.mapM fun g => return toString (← Meta.ppGoal g)
-      let tasks ← p.tactics.toList.mapM fun tac =>
-        IO.asTask (prio := .dedicated) (runAttempt ci mctx goals maxHeartbeats cancelTk? tac)
-      let t ← BaseIO.mapTasks (tasks := tasks) fun rs => pure <| Except.ok {
-        goalsBefore
+  let cancelTk := (← read).cancelTk.cancelledByCancelRequest
+  let text := doc.meta.text
+  let pos := text.lspPosToUtf8Pos p.position
+  let collect (start : String.Pos.Raw) (tasks : List (Task (Except IO.Error Attempt))) :
+      RequestM (RequestTask Result) := do
+    let t ← BaseIO.mapTasks (tasks := tasks) fun (rs : List (Except IO.Error Attempt)) =>
+      pure <| Except.ok {
+        elaboratedFrom := text.utf8PosToLspPos start
         attempts := (p.tactics.toList.zip rs).toArray.map fun
           | (_, .ok a) => a
-          | (tac, .error e) => { tactic := tac, goals? := none,
-                                 messages := #[{ severity := "error", line := 0, character := 0,
-                                                 message := toString e }] } }
-      return ⟨t⟩
+          | (tac, .error e) => errorAttempt tac (toString e) : Result }
+    return ⟨t⟩
+  let process (parserState : Parser.ModuleParserState) (cmdState : Command.State) :
+      RequestM (RequestTask Result) := do
+    let cmdState := p.maxHeartbeats?.elim cmdState fun n =>
+      modifyOptions cmdState (maxHeartbeats.set · n)
+    let tasks ← p.tactics.toList.mapM fun tac =>
+      (processAttempt doc.meta parserState cmdState pos cancelTk tac : BaseIO _)
+    collect parserState.pos tasks
+  bindTaskCostly (findCmdWithState? doc.initSnap text pos).asServerTask fun
+    | none => throw <| .invalidParams "no command at this position"
+    | some cmd =>
+      bindTaskCostly (findTacticResumePoint? text cmd.cmd pos).asServerTask fun
+        | some rp => do
+          collect (rp.resumeAt?.getD pos) <| ← p.tactics.toList.mapM fun tac =>
+            IO.asTask (prio := .dedicated) (resumeAttempt doc.meta rp pos p.maxHeartbeats? cancelTk tac)
+        | none =>
+          -- At column 0 after the command, attempts are commands after it.
+          if (text.toPosition pos).column == 0 &&
+              (cmd.cmd.stx.getTailPos? (canonicalOnly := true)).any (· < pos) then
+            bindTaskCostly cmd.cmd.elabSnap.resultSnap.task.asServerTask fun result =>
+              process { cmd.cmd.parserState with pos } result.cmdState
+          else process cmd.parserState cmd.cmdState
 
 builtin_initialize
   registerLspRequestHandler "$/lean-ts/tryTactics" Params Result handle

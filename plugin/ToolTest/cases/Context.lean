@@ -20,7 +20,13 @@ example : 1 + 1 = 2 := by
 --^ $/lean-ts/tryTactics: {"tactics": ["skip"]}
 
 -- RESET
--- `maxHeartbeats` limits each attempt.
+-- `maxHeartbeats` limits the declaration if it is elaborated from its start, and otherwise each
+-- attempt, together with the text elaborated again before it.
 example : (List.range 2000).foldl (· + ·) 0 = 1999000 := by
   rfl
---^ $/lean-ts/tryTactics: {"tactics": ["decide", "skip"], "maxHeartbeats": 1}
+--^ $/lean-ts/tryTactics: {"tactics": ["decide", "skip"], "maxHeartbeats": 100}
+
+example : (List.range 2000).foldl (· + ·) 0 = 1999000 := by
+  skip
+  rfl
+--^ $/lean-ts/tryTactics: {"tactics": ["decide", "skip"], "maxHeartbeats": 100}

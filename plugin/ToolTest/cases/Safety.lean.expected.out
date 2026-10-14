@@ -1,0 +1,49 @@
+{"elaboratedFrom": {"line": 38, "character": 2},
+ "attempts":
+ [{"tactic": "create \".safety\"\ntrivial", "messages": [], "goals": []}]}
+{"version": 2,
+ "uri": "file:///Safety.lean",
+ "isIncremental": false,
+ "diagnostics":
+ [{"source": "Lean 4",
+   "severity": 3,
+   "range":
+   {"start": {"line": 38, "character": 2},
+    "end": {"line": 38, "character": 20}},
+   "message": "found .safety",
+   "fullRange":
+   {"start": {"line": 38, "character": 2},
+    "end": {"line": 38, "character": 20}}},
+  {"source": "Lean 4",
+   "severity": 3,
+   "range":
+   {"start": {"line": 43, "character": 2},
+    "end": {"line": 43, "character": 10}},
+   "message": "slow 300 done",
+   "fullRange":
+   {"start": {"line": 43, "character": 2},
+    "end": {"line": 43, "character": 10}}},
+  {"source": "Lean 4",
+   "severity": 3,
+   "range":
+   {"start": {"line": 46, "character": 0}, "end": {"line": 46, "character": 6}},
+   "message": "'t' does not depend on any axioms",
+   "fullRange":
+   {"start": {"line": 46, "character": 0},
+    "end": {"line": 46, "character": 6}}},
+  {"source": "Lean 4",
+   "severity": 3,
+   "range":
+   {"start": {"line": 47, "character": 0}, "end": {"line": 47, "character": 6}},
+   "message": "t : True",
+   "fullRange":
+   {"start": {"line": 47, "character": 0},
+    "end": {"line": 47, "character": 6}}},
+  {"source": "Lean 4",
+   "severity": 3,
+   "range":
+   {"start": {"line": 48, "character": 0}, "end": {"line": 48, "character": 6}},
+   "message": "'s' does not depend on any axioms",
+   "fullRange":
+   {"start": {"line": 48, "character": 0},
+    "end": {"line": 48, "character": 6}}}]}

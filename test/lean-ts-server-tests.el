@@ -178,22 +178,23 @@ def after := 1
                                      "constructor\n· exact hp\n· exact hp"
                                      "exact ("])
                      :timeout lean-ts-server-tests-timeout))
-            (attempts (plist-get result :attempts)))
-       (should (= (length (plist-get result :goalsBefore)) 1))
+            (attempts (plist-get result :attempts))
+            (before ["p q : Prop\nhp : p\nhq : q\n⊢ p ∧ q"]))
        (should (= (length attempts) 5))
        (pcase-let ((`[,split ,closed ,wrong ,nested ,unparsable] attempts))
          (should (= (length (plist-get split :goals)) 2))
          (should (equal (plist-get split :messages) []))
          (should (equal (plist-get closed :goals) []))
          (should (equal (plist-get closed :messages) []))
-         ;; A failing tactic reports its error and no goals.
-         (should-not (plist-get wrong :goals))
+         ;; A failing tactic reports its error, and the goals are those
+         ;; before it, as the goal view shows them at its end.
+         (should (equal (plist-get wrong :goals) before))
          (should (equal (plist-get (aref (plist-get wrong :messages) 0)
                                    :severity)
                         "error"))
-         ;; As in a file, an error inside `·' closes its goal with `sorry'.
-         (should (equal (plist-get nested :goals) []))
-         (should-not (plist-get unparsable :goals))
+         ;; The goal of the second `·', before its failing tactic.
+         (should (= (length (plist-get nested :goals)) 1))
+         (should (equal (plist-get unparsable :goals) before))
          (should (= (length (plist-get unparsable :messages)) 1))
          ;; Positions are relative to the attempt's own text.
          (let ((m (aref (plist-get unparsable :messages) 0)))

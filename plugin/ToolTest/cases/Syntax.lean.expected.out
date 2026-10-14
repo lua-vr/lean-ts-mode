@@ -1,4 +1,28 @@
-{"goalsBefore": ["p q : Prop\nhp : p\nhq : q\n⊢ p ∧ q"],
+{"elaboratedFrom": {"line": 0, "character": 0},
+ "attempts":
+ [{"tactic": "constructor\n· exact hp\n· exact hq",
+   "messages": [],
+   "goals": []},
+  {"tactic":
+   "have h : p ∧ q := by\n  constructor\n  · exact hp\n  · exact hq\nexact h",
+   "messages": [],
+   "goals": []},
+  {"tactic": "exact (",
+   "messages":
+   [{"severity": "error",
+     "message": "unexpected end of input; expected ')', '_' or identifier",
+     "line": 0,
+     "character": 7}],
+   "goals": ["p q : Prop\nhp : p\nhq : q\n⊢ p ∧ q"]},
+  {"tactic": "constructor\n· exact hp\n· exact hp",
+   "messages":
+   [{"severity": "error",
+     "message":
+     "Type mismatch\n  hp\nhas type\n  p\nbut is expected to have type\n  q",
+     "line": 2,
+     "character": 2}],
+   "goals": ["case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]}]}
+{"elaboratedFrom": {"line": 4, "character": 2},
  "attempts":
  [{"tactic": "constructor\n· exact hp\n· exact hq",
    "messages": [],
@@ -20,4 +44,4 @@
      "Type mismatch\n  hp\nhas type\n  p\nbut is expected to have type\n  q",
      "line": 2,
      "character": 2}],
-   "goals": []}]}
+   "goals": ["case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]}]}
