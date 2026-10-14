@@ -9,11 +9,12 @@ open Elab in
 partial def handleDocumentSymbol (_ : DocumentSymbolParams)
     : RequestM (RequestTask DocumentSymbolResult) := do
   let doc ← readDoc
-  -- bad: we have to wait on elaboration of the entire file before we can report document symbols
-  let t := doc.cmdSnaps.waitAll
-  mapTaskCostly t fun (snaps, _) => do
-    let syms := snaps.map (·.infoTree) |> toDocumentSymbols doc.meta.text #[]
-    return { syms }
+  -- Waits for each command's elaboration on the main thread, which precedes the parsing of the
+  -- next command, but not for asynchronously elaborated proofs: their info trees are holes in
+  -- `cmdState.infoState`, which `toDocumentSymbols` skips.
+  mapTaskCostly doc.cmdSnaps.waitAll fun (snaps, _) => do
+    let its := snaps.flatMap (·.cmdState.infoState.trees.toList)
+    return { syms := toDocumentSymbols doc.meta.text #[] its }
 where
   mkLevel text syms its up range
       (id : Option (TSyntax `ident)) :=

@@ -140,6 +140,24 @@ FN runs in the file's buffer, managed by a server started as
        ;; The declarations that `macro' generates are internal.
        (should (equal (sort names #'string<) '("foo" "qux")))))))
 
+(ert-deftest lean-ts-server-tests-symbols-before-proofs ()
+  "Document symbols do not wait for the asynchronous elaboration of proofs."
+  (skip-unless (and (executable-find "lean") (executable-find "lake")))
+  (lean-ts-server-tests--call-with-server
+   "theorem slow : True := by
+  sleep 600000
+  trivial
+def after := 1
+"
+   (lambda (server)
+     (should (equal (sort (lean-ts-server-tests--symbol-names
+                           (jsonrpc-request
+                            server :textDocument/documentSymbol
+                            (list :textDocument (eglot--TextDocumentIdentifier))
+                            :timeout 60))
+                          #'string<)
+                    '("after" "slow"))))))
+
 (ert-deftest lean-ts-server-tests-try-tactics ()
   "`$/lean-ts/tryTactics' runs each tactic on the goal at the position."
   (skip-unless (and (executable-find "lean") (executable-find "lake")))
