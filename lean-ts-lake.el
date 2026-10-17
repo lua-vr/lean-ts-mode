@@ -29,9 +29,16 @@
 (defvar lean-ts-lake-command "lake"
   "The command to run Lake.")
 
+(defvar lean-ts-lake-history nil
+  "Minibuffer history for `lean-ts-lake'.")
+
+(with-eval-after-load 'savehist
+  (add-to-list 'savehist-additional-variables 'lean-ts-lake-history))
+
 (defun lean-ts-lake (args)
   "Run Lake with ARGS in the project root."
-  (interactive "sRun command: lake ")
+  (interactive
+   (list (read-string "Run command: lake " nil 'lean-ts-lake-history)))
   (let* ((default-directory (project-root (project-current t)))
          (command (concat lean-ts-lake-command " " args)))
     (if default-directory

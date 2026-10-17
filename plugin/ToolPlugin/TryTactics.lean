@@ -19,13 +19,17 @@ depends on the position:
 
 Nothing after the attempt is elaborated: neither the rest of an enclosing tactic block, nor linters
 or the kernel check in a tactic block.
+
+With additional imports, the request runs in a child file worker, started with the worker's own
+command line, on the document with the imports added to its header.  A process can import only
+once, so the child elaborates the document up to the position again before the attempts.
 -/
 
 open Lean Elab Server Lsp RequestM Language Lean.Language.Lean LeanTs.Upstream
 
 namespace LeanTs.TryTactics
 
--- todo: add a list of additional imports
+def method := "$/lean-ts/tryTactics"
 
 structure Params where
   textDocument   : TextDocumentIdentifier
@@ -37,6 +41,10 @@ structure Params where
   position.  In a tactic block it limits each attempt, together with the text elaborated again
   before it; elsewhere the elaboration of the command. -/
   maxHeartbeats? : Option Nat := none
+  /-- Modules to add to the header, such as `Mathlib.Topology.Basic`, or whole header commands
+  such as `public import Foo`; Lake builds them if needed.  The position must be after the
+  header. -/
+  imports?       : Option (Array String) := none
   deriving FromJson, ToJson
 
 instance : FileSource Params := ⟨fun p => fileSource p.textDocument⟩
@@ -232,12 +240,108 @@ private def modifyOptions (s : Command.State) (f : Options → Options) : Comman
   | scope :: scopes => { s with scopes := { scope with opts := f scope.opts } :: scopes }
   | [] => s
 
+/-! ## With additional imports -/
+
+/-- The header line for `imp`, a module name or a whole header command. -/
+private def importLine (imp : String) : String :=
+  let imp := imp.trimAscii.copy
+  if ["import ", "public ", "meta ", "private "].any (imp.startsWith ·) then imp else "import " ++ imp
+
+/--
+The source of `text` with the header lines for `imports` added at the start of the line after
+header `header`, or at the start of the file, and the 0-based line where they start.
+-/
+private def addImports (text : FileMap) (header : Syntax) (imports : Array String) :
+    String × Nat :=
+  let lines := String.join (imports.toList.map (importLine · ++ "\n"))
+  match header.getTailPos? with
+  | none => (lines ++ text.source, 0)
+  | some tail =>
+    let line := (text.toPosition tail).line
+    let next := text.lineStart (line + 1)
+    -- A header on the last line, without a newline after it.
+    let sep := if tail < next then "" else "\n"
+    (String.Pos.Raw.extract text.source 0 next ++ sep ++ lines ++
+      String.Pos.Raw.extract text.source next text.source.rawEndPos, line)
+
+/-- The arguments of the running file worker, `--worker … <uri>`, from `/proc/self/cmdline`. -/
+private def workerArgs : IO (Array String) := do
+  let args := (← IO.FS.readFile "/proc/self/cmdline").splitOn "\x00" |>.toArray
+  -- Without the program, and the empty string after the final NUL.
+  let args := args.extract 1 (args.size - 1)
+  unless args[0]? == some "--worker" do
+    throw <| IO.userError "additional imports need a file worker started as `lean --worker`"
+  return args
+
+/-- The result of request `id` from `h`, skipping other messages. -/
+private partial def readResult (h : IO.FS.Stream) (id : JsonRpc.RequestID) :
+    IO (Except RequestError Json) := do
+  match ← h.readLspMessage with
+  | .response id' r => if id' == id then return .ok r else readResult h id
+  | .responseError id' code message _ =>
+    if id' == id then return .error { code, message } else readResult h id
+  | _ => readResult h id
+
+/--
+Sends request `p` for document `doc`, with source `src`, to a child file worker, with the position
+moved down by `shift` lines; moves the result back up.  Kills the child when done or when
+`cancelTk` is set.
+-/
+private def runInChild (initParams : InitializeParams) (doc : DocumentMeta) (src : String)
+    (shift : Nat) (cancelTk : IO.CancelToken) (p : Params) : IO (Except RequestError Result) := do
+  let child ← IO.Process.spawn {
+    cmd := (← IO.appPath).toString, args := ← workerArgs
+    stdin := .piped, stdout := .piped, stderr := .null }
+  let done ← IO.mkRef false
+  cancelTk.onSet do
+    -- `onSet` also runs its action when the token is dropped.
+    if (← cancelTk.isSet) && !(← done.get) then discard <| child.kill.toBaseIO
+  try
+    let stdin := IO.FS.Stream.ofHandle child.stdin
+    let stdout := IO.FS.Stream.ofHandle child.stdout
+    stdin.writeLspRequest ⟨0, "initialize", initParams⟩
+    stdin.writeLspNotification ⟨"textDocument/didOpen", {
+      textDocument := { uri := doc.uri, languageId := "lean", version := doc.version, text := src }
+      dependencyBuildMode? := some .once : LeanDidOpenTextDocumentParams }⟩
+    let position := { p.position with line := p.position.line + shift }
+    stdin.writeLspRequest ⟨1, method, { p with position, imports? := none }⟩
+    match ← readResult stdout 1 with
+    | .error e => return .error e
+    | .ok r => match fromJson? (α := Result) r with
+      | .error e => return .error <| .internalError s!"invalid result from the child worker: {e}"
+      | .ok r =>
+        let start := r.elaboratedFrom
+        return .ok { r with elaboratedFrom := { start with line := start.line - shift } }
+  finally
+    -- Killing an exited child is harmless until it has been waited for.
+    done.set true
+    discard <| child.kill.toBaseIO
+    discard <| child.wait.toBaseIO
+
+/-- The error messages of the header of `initSnap` if it failed, after waiting for its processing. -/
+private def headerErrors? (initSnap : InitialSnapshot) : IO (Option (List String)) := do
+  let failed := match initSnap.result? with
+    | none => true
+    | some h => h.processedSnap.task.get.result?.isNone
+  unless failed do return none
+  -- With a failed header, the tree has no commands to wait for.
+  let msgs := (toSnapshotTree initSnap).getAll.toList.flatMap (·.diagnostics.msgLog.toList)
+  some <$> (msgs.filter (·.severity matches .error)).mapM fun m =>
+    return (← m.data.toString).trimAscii.copy
+
 /-! ## Request -/
 
 def handle (p : Params) : RequestM (RequestTask Result) := do
   let doc ← readDoc
   let cancelTk := (← read).cancelTk.cancelledByCancelRequest
   let text := doc.meta.text
+  if let some imports := p.imports?.filter (!·.isEmpty) then
+    let (src, line) := addImports text doc.initSnap.stx imports
+    if p.position.line < line then
+      throw <| .invalidParams "additional imports need a position after the header"
+    let t ← IO.asTask (prio := .dedicated) <|
+      runInChild (← read).initParams doc.meta src imports.size cancelTk p
+    return ⟨t.map fun | .ok r => r | .error e => .error (.ofIoError e)⟩
   let pos := text.lspPosToUtf8Pos p.position
   let collect (start : String.Pos.Raw) (tasks : List (Task (Except IO.Error Attempt))) :
       RequestM (RequestTask Result) := do
@@ -256,7 +360,10 @@ def handle (p : Params) : RequestM (RequestTask Result) := do
       (processAttempt doc.meta parserState cmdState pos cancelTk tac : BaseIO _)
     collect parserState.pos tasks
   bindTaskCostly (findCmdWithState? doc.initSnap text pos).asServerTask fun
-    | none => throw <| .invalidParams "no command at this position"
+    | none => do
+      if let some errs ← headerErrors? doc.initSnap then
+        throw <| .invalidParams <| "\n".intercalate ("the header failed" :: errs)
+      throw <| .invalidParams "no command at this position"
     | some cmd =>
       bindTaskCostly (findTacticResumePoint? text cmd.cmd pos).asServerTask fun
         | some rp => do
@@ -271,6 +378,6 @@ def handle (p : Params) : RequestM (RequestTask Result) := do
           else process cmd.parserState cmd.cmdState
 
 builtin_initialize
-  registerLspRequestHandler "$/lean-ts/tryTactics" Params Result handle
+  registerLspRequestHandler method Params Result handle
 
 end LeanTs.TryTactics
