@@ -208,15 +208,18 @@
   (lambda (resolve reject)
     (cl-destructuring-bind (&key uri method params) params
       (with-current-buffer (find-file-noselect (eglot-uri-to-path uri))
-        (eglot--async-request
-         (eglot-current-server)
-         method
-         params
-         :success-fn resolve
-         :error-fn reject
-         :hint
-         (when (string= method "$/lean/rpc/call")
-           (intern (concat "lean-ts--" (plist-get params :method)))))))))
+        (if-let* ((server (eglot-current-server)))
+            (eglot--async-request
+             server
+             method
+             params
+             :success-fn resolve
+             :error-fn reject
+             :hint
+             (when (string= method "$/lean/rpc/call")
+               (intern (concat "lean-ts--" (plist-get params :method)))))
+          (funcall reject (list :code -32603
+                                :message "No current JSON-RPC connection")))))))
 
 (cl-defmethod lean-ts-infoview--dispatcher
   (_ (_ (eql sendClientNotification)) params)
@@ -282,7 +285,7 @@
   (_ (_ (eql restartFile)) params)
   (cl-destructuring-bind (&key uri) params
     (with-current-buffer (find-file-noselect (eglot-uri-to-path uri))
-      (eglot-reconnect (eglot-current-server)))))
+      (eglot-reconnect (eglot--current-server-or-lose)))))
 
 (defvar lean-ts-infoview--teardown-alist nil)
 
@@ -290,7 +293,7 @@
   (conn (_ (eql createRpcSession)) params)
   (cl-destructuring-bind (&key uri) params
     (with-current-buffer (find-file-noselect (eglot-uri-to-path uri))
-      (let* ((server (eglot-current-server))
+      (let* ((server (eglot--current-server-or-lose))
              ;; todo: could this be async?
              (session-id (plist-get (jsonrpc-request server
                                                      :$/lean/rpc/connect
