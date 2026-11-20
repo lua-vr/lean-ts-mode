@@ -33,27 +33,11 @@ private def isAfterHoverPos (hoverPos : String.Pos.Raw) (cmd : CommandParsedSnap
   cmd.stx.getPos? (canonicalOnly := true) |>.any (hoverPos < ·)
 
 /--
-Finds the first command containing `hoverPos` among `cmd` and the commands after it,
-asynchronously.
-
-*Missing upstream:* `findCmdParsedSnap` searches from the header of an `InitialSnapshot` only, so
-it cannot search the commands that a tool processed with `processCommands`.  Its helper
-`findCmdParsedSnap.go` does this but is not API.
--/
-partial def findCmdParsedSnapFrom? (text : FileMap) (hoverPos : String.Pos.Raw)
-    (cmd : CommandParsedSnapshot) : Task (Option CommandParsedSnapshot) :=
-  if containsHoverPos text hoverPos cmd then .pure (some cmd)
-  else if isAfterHoverPos hoverPos cmd then .pure none
-  else match cmd.nextCmdSnap? with
-    | some next => next.task.bind (sync := true) (findCmdParsedSnapFrom? text hoverPos)
-    | none => .pure none
-
-/--
 Finds the first command containing `hoverPos`, as `findCmdParsedSnap` does, together with the parser
 and command states in which it was processed.  Waits for the elaboration of the commands before it.
 
 *Missing upstream:* would belong in `Lean/Language/Lean/Util.lean`.  Only the language processor
-sees the states before a command, so a tool cannot otherwise start `processCommands` at a command.
+sees the states before a command, so a tool cannot otherwise elaborate text from a command on.
 -/
 partial def findCmdWithState? (initSnap : InitialSnapshot) (text : FileMap)
     (hoverPos : String.Pos.Raw) : Task (Option CommandWithState) := Id.run do
@@ -76,46 +60,6 @@ where
     -- The next command is parsed after this one and elaborated in the state it leaves.
     cmd.elabSnap.resultSnap.task.bind (sync := true) fun result =>
       next.task.bind (sync := true) (go cmd.parserState result.cmdState)
-
-/--
-Finds the goals at `hoverPos` in `tree`, asynchronously, as `$/lean/plainGoal` does; `tree` is
-usually `toSnapshotTree cmd.elabSnap` for the command `cmd` containing `hoverPos`.  Waits only for
-the snapshots whose range contains `hoverPos`.
-
-*Missing upstream:* `Lean.Server.FileWorker.findGoalsAt?` does this for the command of an
-`EditableDocument`, and could be defined as `findCmdParsedSnap` followed by this function.  As it
-is, the goals in snapshots that are not a document's cannot be looked up.
--/
-def SnapshotTree.findGoalsAt? (text : FileMap) (tree : SnapshotTree) (hoverPos : String.Pos.Raw) :
-    Task (List GoalsAtResult) :=
-  tree.foldSnaps [] fun snap oldGoals => Id.run do
-    let some stx := snap.stx?
-      | return .pure (oldGoals, .proceed (foldChildren := false))
-    let some (pos, tailPos, trailingPos) := getPositions stx
-      | return .pure (oldGoals, .proceed (foldChildren := true))
-    let snapRange : Syntax.Range := ⟨pos, trailingPos⟩
-    -- When there is no trailing whitespace, snapshots directly before the position count as well.
-    let hasNoTrailingWhitespace := tailPos == trailingPos
-    if !text.rangeContainsHoverPos snapRange hoverPos (includeStop := hasNoTrailingWhitespace) then
-      return .pure (oldGoals, .proceed (foldChildren := false))
-    return snap.task.map (sync := true) fun tree => Id.run do
-      let some infoTree := tree.element.infoTree?
-        | return (oldGoals, .proceed (foldChildren := true))
-      let goals := infoTree.goalsAt? text hoverPos
-      let optimalSnapRange : Syntax.Range := ⟨pos, tailPos⟩
-      let isOptimalGoalSet :=
-        text.rangeContainsHoverPos optimalSnapRange hoverPos
-            (includeStop := hasNoTrailingWhitespace)
-          || goals.any fun goal => !goal.indented
-      if isOptimalGoalSet then
-        return (goals, .done)
-      return (goals, .proceed (foldChildren := true))
-where
-  getPositions (stx : Syntax) : Option (String.Pos.Raw × String.Pos.Raw × String.Pos.Raw) := do
-    let pos ← stx.getPos? (canonicalOnly := true)
-    let tailPos ← stx.getTailPos? (canonicalOnly := true)
-    let trailingPos ← stx.getTrailingTailPos? (canonicalOnly := true)
-    return (pos, tailPos, trailingPos)
 
 /--
 Runs parser `p` on `ictx` from `pos` to the end of the input, after skipping whitespace, as

@@ -5,21 +5,27 @@
    [{"severity": "information",
      "message": "foo : Nat",
      "line": 0,
-     "character": 0}]},
-  {"tactic": "example : foo = 1 := by\n  rfl", "messages": [], "goals": []},
+     "character": 0}],
+   "heartbeats": true},
+  {"tactic": "example : foo = 1 := by\n  rfl",
+   "messages": [],
+   "heartbeats": true,
+   "goals": []},
   {"tactic": "example : foo = 2 := by\n  skip",
    "messages":
    [{"severity": "error",
      "message": "unsolved goals\n⊢ foo = 2",
      "line": 0,
      "character": 21}],
+   "heartbeats": true,
    "goals": ["⊢ foo = 2"]},
   {"tactic": "#check (",
    "messages":
    [{"severity": "error",
      "message": "unexpected end of input; expected ')', '_' or identifier",
      "line": 0,
-     "character": 8}]}]}
+     "character": 8}],
+   "heartbeats": true}]}
 {"elaboratedFrom": {"line": 6, "character": 0},
  "attempts":
  [{"tactic": "#check bar",
@@ -27,13 +33,15 @@
    [{"severity": "error",
      "message": "Unknown identifier `bar`",
      "line": 0,
-     "character": 7}]},
+     "character": 7}],
+   "heartbeats": true},
   {"tactic": "#check foo",
    "messages":
    [{"severity": "information",
      "message": "foo : Nat",
      "line": 0,
-     "character": 0}]}]}
+     "character": 0}],
+   "heartbeats": true}]}
 {"elaboratedFrom": {"line": 4, "character": 0},
  "attempts":
  [{"tactic": "#check u",
@@ -41,9 +49,11 @@
    [{"severity": "information",
      "message": "u : True",
      "line": 0,
-     "character": 0}]}]}
+     "character": 0}],
+   "heartbeats": true}]}
 {"elaboratedFrom": {"line": 3, "character": 0},
  "attempts":
  [{"tactic": "have h : (α : Type u) = α := rfl\nrfl",
    "messages": [],
+   "heartbeats": true,
    "goals": []}]}

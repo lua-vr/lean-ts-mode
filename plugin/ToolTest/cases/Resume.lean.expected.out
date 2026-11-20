@@ -2,10 +2,11 @@
  "attempts":
  [{"tactic": "have h : (α : Type u) = α := rfl\nrfl",
    "messages": [],
+   "heartbeats": true,
    "goals": []}]}
 {"elaboratedFrom": {"line": 8, "character": 2},
  "attempts":
- [{"tactic": "exact h", "messages": [], "goals": []},
+ [{"tactic": "exact h", "messages": [], "heartbeats": true, "goals": []},
   {"tactic": "have : k = k := rfl\nexact h",
    "messages":
    [{"severity": "error",
@@ -16,24 +17,28 @@
      "message": "Unknown identifier `k`",
      "line": 0,
      "character": 11}],
+   "heartbeats": true,
    "goals": ["n : Nat\nh : n = 1\n⊢ n = 1"]}]}
 {"elaboratedFrom": {"line": 5, "character": 2},
  "attempts":
  [{"tactic": "skip",
    "messages": [],
+   "heartbeats": true,
    "goals":
    ["⊢ @Eq.{1} Nat\n    (@HAdd.hAdd.{0, 0, 0} Nat Nat Nat (@instHAdd.{0} Nat instAddNat)\n      (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1)))\n      (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))))\n    (@OfNat.ofNat.{0} Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))"]}]}
 {"elaboratedFrom": {"line": 7, "character": 4},
  "attempts":
- [{"tactic": "exact hp", "messages": [], "goals": []},
+ [{"tactic": "exact hp", "messages": [], "heartbeats": true, "goals": []},
   {"tactic": "skip",
    "messages": [],
+   "heartbeats": true,
    "goals": ["case left\np q : Prop\nhp : p\nhq h : q\n⊢ p"]}]}
 {"elaboratedFrom": {"line": 7, "character": 4},
  "attempts":
- [{"tactic": "rfl", "messages": [], "goals": []},
+ [{"tactic": "rfl", "messages": [], "heartbeats": true, "goals": []},
   {"tactic": "skip",
    "messages": [],
+   "heartbeats": true,
    "goals": ["case succ\nn : Nat\nih : n + 0 = n\n⊢ n + 1 + 0 = n + 1"]}]}
 {"elaboratedFrom": {"line": 4, "character": 2},
  "attempts":
@@ -44,15 +49,20 @@
      "Type mismatch\n  hq\nhas type\n  q\nbut is expected to have type\n  p",
      "line": 0,
      "character": 0}],
+   "heartbeats": true,
    "goals":
    ["case left\np q : Prop\nhp : p\nhq : q\n⊢ p",
     "case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]},
   {"tactic": "exact hp",
    "messages": [],
+   "heartbeats": true,
    "goals": ["case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]}]}
 {"elaboratedFrom": {"line": 5, "character": 2},
  "attempts":
- [{"tactic": "first\n| exact hp\n| exact hq", "messages": [], "goals": []},
+ [{"tactic": "first\n| exact hp\n| exact hq",
+   "messages": [],
+   "heartbeats": true,
+   "goals": []},
   {"tactic": "exact hq",
    "messages":
    [{"severity": "error",
@@ -60,10 +70,11 @@
      "Type mismatch\n  hq\nhas type\n  q\nbut is expected to have type\n  p",
      "line": 0,
      "character": 0}],
+   "heartbeats": true,
    "goals": ["case left\np q : Prop\nhp : p\nhq : q\n⊢ p"]}]}
 {"elaboratedFrom": {"line": 6, "character": 4},
  "attempts":
- [{"tactic": "exact hp", "messages": [], "goals": []},
+ [{"tactic": "exact hp", "messages": [], "heartbeats": true, "goals": []},
   {"tactic": "exact hq",
    "messages":
    [{"severity": "error",
@@ -71,6 +82,7 @@
      "Type mismatch\n  hq\nhas type\n  q\nbut is expected to have type\n  p",
      "line": 0,
      "character": 0}],
+   "heartbeats": true,
    "goals": ["case left\np q : Prop\nhp : p\nhq : q\n⊢ p"]}]}
 {"elaboratedFrom": {"line": 8, "character": 2},
  "attempts":
@@ -81,5 +93,6 @@
      "Type mismatch\n  hp\nhas type\n  p\nbut is expected to have type\n  q",
      "line": 0,
      "character": 0}],
+   "heartbeats": true,
    "goals": ["case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]},
-  {"tactic": "exact hq", "messages": [], "goals": []}]}
+  {"tactic": "exact hq", "messages": [], "heartbeats": true, "goals": []}]}

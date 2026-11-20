@@ -8,7 +8,8 @@ compares the output with `<name>.lean.expected.out`.
 
 Cases use the directives of Lean's own interactive tests (`Lean.Server.Test.Runner`), plus
 `--^ $/lean-ts/tryTactics: <params>`, which sends the request at the position of `^` (or of `--`,
-with `⬑` instead of `^`) and prints its result, or `{"error": <message>}` if it fails.
+with `⬑` instead of `^`) and prints its result, or `{"error": <message>}` if it fails.  The heartbeats
+of each attempt are printed as whether they are positive.
 
 While waiting for its response, the request reads and drops the server's notifications, among them
 diagnostics; so a `collectDiagnostics` for the same version may miss some.  `Safety.lean` collects
@@ -31,6 +32,16 @@ partial def readResult (id : RequestID) : Ipc.IpcM (Except String Json) := do
   | .responseError id' _ msg _ => if id' == id then return .error msg else readResult id
   | _ => readResult id
 
+/-- `r` with the heartbeats of each attempt, which vary between runs, replaced by whether they are
+positive. -/
+def maskHeartbeats (r : Json) : Json :=
+  match r.getObjValAs? (Array Json) "attempts" with
+  | .error _ => r
+  | .ok attempts => r.setObjVal! "attempts" <| toJson <| attempts.map fun a =>
+    match a.getObjValAs? Nat "heartbeats" with
+    | .ok n => a.setObjVal! "heartbeats" (toJson (n != 0))
+    | .error _ => a
+
 def processTryTactics : RunnerM Unit := do
   let s ← get
   let .ok params := Json.parse s.params
@@ -41,7 +52,7 @@ def processTryTactics : RunnerM Unit := do
   Ipc.writeRequest ⟨s.requestNo, s.method, params⟩
   advanceRequestNo
   let out := match ← readResult s.requestNo with
-    | .ok r => r
+    | .ok r => maskHeartbeats r
     | .error msg => Json.mkObj [("error", msg)]
   IO.eprintln out.pretty
 

@@ -6,17 +6,20 @@
      "message":
      "Std.HashMap.emptyWithCapacity.{u, v} {α : Type u} {β : Type v} [BEq α] [Hashable α] (capacity : Nat := 8) :\n  Std.HashMap α β",
      "line": 0,
-     "character": 0}]},
+     "character": 0}],
+   "heartbeats": true},
   {"tactic": "#check foo",
    "messages":
    [{"severity": "information",
      "message": "foo : Nat",
      "line": 0,
-     "character": 0}]}]}
+     "character": 0}],
+   "heartbeats": true}]}
 {"elaboratedFrom": {"line": 8, "character": 2},
  "attempts":
  [{"tactic": "have : Std.HashMap Nat Nat := ∅\nrfl",
    "messages": [],
+   "heartbeats": true,
    "goals": []},
   {"tactic": "exact foo",
    "messages":
@@ -25,9 +28,10 @@
      "Type mismatch\n  foo\nhas type\n  Nat\nof sort `Type` but is expected to have type\n  n = n\nof sort `Prop`",
      "line": 0,
      "character": 0}],
+   "heartbeats": true,
    "goals": ["n : Nat\n⊢ n = n"]}]}
 {"error":
- "the header failed\nunknown module prefix 'Does'\n\nNo directory 'Does' or file 'Does.olean' in the search path entries:\n/home/lua/.config/emacs/packages/lean-ts-mode/plugin/.lake/build/lib/lean\n/home/lua/.elan/toolchains/leanprover--lean4---v4.36.0-rc1/lib/lean\n/home/lua/.elan/toolchains/leanprover--lean4---v4.36.0-rc1/lib/lean"}
+ "the header failed\nunknown module prefix 'Does'\n\nNo directory 'Does' or file 'Does.olean' in the search path entries:\n/home/lua/.config/emacs/packages/lean-ts-mode/plugin/.lake/build/lib/lean\n/home/lua/.elan/toolchains/leanprover--lean4---v4.37.0-rc1/lib/lean\n/home/lua/.elan/toolchains/leanprover--lean4---v4.37.0-rc1/lib/lean"}
 {"elaboratedFrom": {"line": 3, "character": 0},
  "attempts":
  [{"tactic": "#check Std.HashSet.emptyWithCapacity",
@@ -36,5 +40,6 @@
      "message":
      "Std.HashSet.emptyWithCapacity.{u} {α : Type u} [BEq α] [Hashable α] (capacity : Nat := 8) : Std.HashSet α",
      "line": 0,
-     "character": 0}]}]}
+     "character": 0}],
+   "heartbeats": true}]}
 {"error": "additional imports need a position after the header"}

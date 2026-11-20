@@ -2,10 +2,11 @@
  "attempts":
  [{"tactic": "constructor",
    "messages": [],
+   "heartbeats": true,
    "goals":
    ["case left\np q : Prop\nhp : p\nhq : q\n⊢ p",
     "case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]},
-  {"tactic": "exact ⟨hp, hq⟩", "messages": [], "goals": []},
+  {"tactic": "exact ⟨hp, hq⟩", "messages": [], "heartbeats": true, "goals": []},
   {"tactic": "exact hq",
    "messages":
    [{"severity": "error",
@@ -13,11 +14,13 @@
      "Type mismatch\n  hq\nhas type\n  q\nbut is expected to have type\n  p ∧ q",
      "line": 0,
      "character": 0}],
+   "heartbeats": true,
    "goals": ["p q : Prop\nhp : p\nhq : q\n⊢ p ∧ q"]}]}
 {"elaboratedFrom": {"line": 4, "character": 2},
  "attempts":
  [{"tactic": "exact hp",
    "messages": [],
+   "heartbeats": true,
    "goals": ["case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]},
   {"tactic": "exact hq",
    "messages":
@@ -26,7 +29,11 @@
      "Type mismatch\n  hq\nhas type\n  q\nbut is expected to have type\n  p",
      "line": 0,
      "character": 0}],
+   "heartbeats": true,
    "goals":
    ["case left\np q : Prop\nhp : p\nhq : q\n⊢ p",
     "case right\np q : Prop\nhp : p\nhq : q\n⊢ q"]},
-  {"tactic": "all_goals assumption", "messages": [], "goals": []}]}
+  {"tactic": "all_goals assumption",
+   "messages": [],
+   "heartbeats": true,
+   "goals": []}]}

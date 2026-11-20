@@ -7,18 +7,23 @@ import ToolPlugin.Upstream
 Runs several tactic scripts or commands at one position of a document, in parallel, without editing
 the document or touching its elaboration.
 
-Each attempt is elaborated as if the document's text ended with the attempt at the position.  How
-depends on the position:
+Each attempt is elaborated as if the document's text ended with the attempt at the position, on a
+thread of its own and in its own copy of a state that the document's elaboration saved before the
+position.  Which state depends on the position:
 * In the tactic block of a declaration, after its first step, the attempt starts from the last
   tactic state that the document's incremental elaboration saved before the position (see
   `findTacticResumePoint?`).  The text from that state to the position, usually none, is parsed and
-  elaborated again, followed by the attempt, on a thread of its own and in its own copy of the
-  state.  The request waits until the document has elaborated the steps before the position.
-* Elsewhere, the language processor elaborates the text from the start of the command containing
-  the position; at column 0 after the command, from its end, so that attempts are commands.
+  elaborated again, followed by the attempt.  The request waits until the document has elaborated
+  the steps before the position.
+* Elsewhere, the commands of the text are elaborated one by one from the start of the command
+  containing the position; at column 0 after the command, from its end, so that attempts are
+  commands.
 
 Nothing after the attempt is elaborated: neither the rest of an enclosing tactic block, nor linters
 or the kernel check in a tactic block.
+
+`Elab.async` is off for the attempts, so that each runs entirely on its thread, whose heartbeats
+are then those of the attempt.
 
 With additional imports, the request runs in a child file worker, started with the worker's own
 command line, on the document with the imports added to its header.  A process can import only
@@ -58,15 +63,19 @@ structure AttemptMessage where
   deriving FromJson, ToJson
 
 structure Attempt where
-  tactic   : String
+  tactic     : String
   /-- The messages from the position on, linter warnings and `#check` output included, and at `0:0`
   those on syntax that starts before the position and extends into the attempt, such as a timeout
   of the enclosing `by`; not `unsolved goals` there, nor silent ones. -/
-  messages : Array AttemptMessage
+  messages   : Array AttemptMessage
   /-- The goals the goal view shows at the end of the attempt, so after a failing tactic those
   before it; absent if there are none, as outside a tactic block, and if the attempt does not parse
   in a tactic block. -/
-  goals?   : Option (Array String)
+  goals?     : Option (Array String)
+  /-- The heartbeats used to parse and elaborate the attempt, together with the text elaborated
+  again before it; not in thousands, unlike `maxHeartbeats`.  Printing the messages and goals is
+  not counted. -/
+  heartbeats : Nat
   deriving FromJson, ToJson
 
 structure Result where
@@ -91,7 +100,7 @@ private def ppGoalsAt (rs : List GoalsAtResult) : IO (Array String) := do
   return out
 
 private def errorAttempt (tac message : String) : Attempt :=
-  { tactic := tac, goals? := none,
+  { tactic := tac, goals? := none, heartbeats := 0,
     messages := #[{ severity := "error", line := 0, character := 0, message }] }
 
 /--
@@ -145,6 +154,12 @@ private def attemptMessages (msgs : List Message) (text : FileMap) (ins : Lean.P
       messages := messages.push { severity, line := 0, character := 0, message }
   return messages
 
+/-- `s` with `f` applied to the options of its innermost scope. -/
+private def modifyOptions (s : Command.State) (f : Options → Options) : Command.State :=
+  match s.scopes with
+  | scope :: scopes => { s with scopes := { scope with opts := f scope.opts } :: scopes }
+  | [] => s
+
 /-! ## In a tactic block -/
 
 /--
@@ -153,6 +168,7 @@ parses the text from where `rp` resumes as a tactic sequence and runs it on the 
 -/
 def resumeAttempt (doc : DocumentMeta) (rp : TacticResumePoint) (pos : String.Pos.Raw)
     (maxHeartbeats? : Option Nat) (cancelTk : IO.CancelToken) (tac : String) : IO Attempt := do
+  let start ← IO.getNumHeartbeats
   let (newDoc, endPos) := insertAttempt doc pos tac
   let text := newDoc.text
   let ins := doc.text.toPosition pos
@@ -167,7 +183,8 @@ def resumeAttempt (doc : DocumentMeta) (rp : TacticResumePoint) (pos : String.Po
     | .error errs =>
       let messages ← attemptMessages (errs.toList.map fun (p, data) =>
         { fileName := ictx.fileName, pos := text.toPosition p, data }) text ins endPos
-      return { tactic := tac, goals? := none, messages }
+      return { tactic := tac, goals? := none, messages,
+               heartbeats := (← IO.getNumHeartbeats) - start }
   let opts := Elab.async.set ci.options false
   -- `tryCatchRuntimeEx`, since `try` lets runtime exceptions such as heartbeat timeouts escape.
   let run : Tactic.TacticM Unit :=
@@ -188,6 +205,7 @@ def resumeAttempt (doc : DocumentMeta) (rp : TacticResumePoint) (pos : String.Po
   let st : Core.State := { s.term.«meta».core.toState with
     messages := {}, infoState := {}, traceState := {}, snapshotTasks := #[] }
   let (_, st) ← (x.run {} s.term.«meta».«meta»).toIO ctx st
+  let heartbeats := (← IO.getNumHeartbeats) - start
   let messages ← attemptMessages st.messages.toList text ins endPos
   let cci : CommandContextInfo := {
     env := st.env, fileMap := text, options := opts, ngen := st.ngen
@@ -195,50 +213,71 @@ def resumeAttempt (doc : DocumentMeta) (rp : TacticResumePoint) (pos : String.Po
   let rs := st.infoState.trees.toList.flatMap fun t =>
     (InfoTree.context (.commandCtx cci) (t.substitute st.infoState.assignment)).goalsAt? text endPos
   let goals? ← if rs.isEmpty then pure none else some <$> ppGoalsAt rs
-  return { tactic := tac, messages, goals? }
+  return { tactic := tac, messages, goals?, heartbeats }
 
 /-! ## Elsewhere -/
 
 /--
-Reads the result of attempt `tac` from the finished snapshots of the text it was elaborated in.
-`newCmd` is the first command processed, `text` the text, `ins` the position of the attempt and
-`endPos` its end.
+Elaborates attempt `tac` inserted at `pos` of document `doc` command by command, as the language
+processor does, starting in the parser and command states `parserState` and `cmdState`; but on the
+current thread, and without reporting anything before the end.
 -/
-private def readAttempt (tac : String) (text : FileMap) (ins : Lean.Position)
-    (endPos : String.Pos.Raw) (newCmd : CommandParsedSnapshot) : IO Attempt := do
-  let msgs := (toSnapshotTree newCmd).getAll.toList.flatMap (·.diagnostics.msgLog.toList)
-  let messages ← attemptMessages msgs text ins endPos
-  let goals? ← match (findCmdParsedSnapFrom? text endPos newCmd).get with
-    | none => pure none
-    | some cmd => match (SnapshotTree.findGoalsAt? text (toSnapshotTree cmd.elabSnap) endPos).get with
-      | [] => pure none
-      | rs => some <$> ppGoalsAt rs
-  return { tactic := tac, messages, goals? }
-
-/--
-Elaborates attempt `tac` inserted at `pos` of document `doc` with the language processor, starting
-in the parser and command states `parserState` and `cmdState`.  The processor gets no old snapshots,
-so it cannot cancel any of the document's.
--/
-def processAttempt (doc : DocumentMeta) (parserState : Parser.ModuleParserState)
+def elabCommandsAttempt (doc : DocumentMeta) (parserState : Parser.ModuleParserState)
     (cmdState : Command.State) (pos : String.Pos.Raw) (cancelTk : IO.CancelToken) (tac : String) :
-    BaseIO (Task (Except IO.Error Attempt)) := do
+    IO Attempt := do
+  let start ← IO.getNumHeartbeats
   let (newDoc, endPos) := insertAttempt doc pos tac
-  let t ← processCommands newDoc.mkInputContext parserState cmdState
-  cancelTk.onSet do
-    -- `onSet` also runs its action when the token is dropped.
-    if ← cancelTk.isSet then
-      ({ stx? := none, task := t, cancelTk? := none } : SnapshotTask CommandParsedSnapshot).cancelRec
-  BaseIO.bindTask t fun newCmd => do
-    let finished ← (toSnapshotTree newCmd).waitAll
-    IO.mapTask (t := finished) fun _ =>
-      readAttempt tac newDoc.text (doc.text.toPosition pos) endPos newCmd
-
-/-- `s` with `f` applied to the options of its innermost scope. -/
-private def modifyOptions (s : Command.State) (f : Options → Options) : Command.State :=
-  match s.scopes with
-  | scope :: scopes => { s with scopes := { scope with opts := f scope.opts } :: scopes }
-  | [] => s
+  let text := newDoc.text
+  let ictx := newDoc.mkInputContext
+  -- Without the per-command state of the command before, as in `doElab` of the language processor.
+  let stateRef ← IO.mkRef <| modifyOptions (f := (Elab.async.set · false)) { cmdState with
+    messages := {}, traceState := {}, snapshotTasks := #[], codeQualityEntryTasks := #[]
+    infoState := { enabled := true } }
+  let mut parserState := parserState
+  let mut msgs : MessageLog := {}
+  let mut trees : Array InfoTree := #[]
+  let mut cmds : Array Syntax := #[]
+  repeat
+    if ← cancelTk.isSet then break
+    let scope := (← stateRef.get).scopes.head!
+    let beginPos := parserState.pos
+    let (stx, ps, parseMsgs) := Parser.parseCommand ictx
+      { env := (← stateRef.get).env, options := scope.opts
+        currNamespace := scope.currNamespace, openDecls := scope.openDecls }
+      parserState {}
+    parserState := ps
+    cmds := cmds.push stx
+    let cmdCtx : Command.Context := {
+      fileName := ictx.fileName, fileMap := text, cmdPos := beginPos
+      snap? := none, cancelTk? := some cancelTk }
+    let act : Command.CommandElabM Unit := do
+      Command.elabCommandTopLevel stx
+      if Parser.isTerminalCommand stx then
+        Command.runModuleLintersAsync cmds
+    let (output, _) ←
+      IO.FS.withIsolatedStreams (isolateStderr := Core.stderrAsMessages.get scope.opts) do
+        EIO.toBaseIO (Command.withLoggingExceptions act cmdCtx stateRef)
+    -- `elabCommandTopLevel` clears the messages and info trees of the command before.
+    let s ← stateRef.get
+    msgs := msgs ++ parseMsgs ++ s.messages
+    unless output.isEmpty do
+      msgs := msgs.add {
+        fileName := ictx.fileName, severity := .information
+        pos := text.toPosition beginPos, data := output }
+    trees := trees ++ (← IO.wait s.infoState.substituteLazy).trees.toArray
+    if Parser.isTerminalCommand stx then break
+  -- With `Elab.async` off, the snapshot tasks left only wrap finished work, such as the silent
+  -- "Goals accomplished!" messages.
+  let tree := SnapshotTree.mk { diagnostics := .empty } (← stateRef.get).snapshotTasks
+  discard <| IO.wait (← tree.waitAll)
+  let heartbeats := (← IO.getNumHeartbeats) - start
+  let snaps := tree.getAll
+  msgs := snaps.foldl (· ++ ·.diagnostics.msgLog) msgs
+  trees := trees ++ snaps.filterMap (·.infoTree?)
+  let messages ← attemptMessages msgs.toList text (doc.text.toPosition pos) endPos
+  let rs := trees.toList.flatMap (·.goalsAt? text endPos)
+  let goals? ← if rs.isEmpty then pure none else some <$> ppGoalsAt rs
+  return { tactic := tac, messages, goals?, heartbeats }
 
 /-! ## With additional imports -/
 
@@ -356,9 +395,9 @@ def handle (p : Params) : RequestM (RequestTask Result) := do
       RequestM (RequestTask Result) := do
     let cmdState := p.maxHeartbeats?.elim cmdState fun n =>
       modifyOptions cmdState (maxHeartbeats.set · n)
-    let tasks ← p.tactics.toList.mapM fun tac =>
-      (processAttempt doc.meta parserState cmdState pos cancelTk tac : BaseIO _)
-    collect parserState.pos tasks
+    collect parserState.pos <| ← p.tactics.toList.mapM fun tac =>
+      IO.asTask (prio := .dedicated)
+        (elabCommandsAttempt doc.meta parserState cmdState pos cancelTk tac)
   bindTaskCostly (findCmdWithState? doc.initSnap text pos).asServerTask fun
     | none => do
       if let some errs ← headerErrors? doc.initSnap then

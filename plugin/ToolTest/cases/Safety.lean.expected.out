@@ -1,6 +1,9 @@
 {"elaboratedFrom": {"line": 38, "character": 2},
  "attempts":
- [{"tactic": "create \".safety\"\ntrivial", "messages": [], "goals": []}]}
+ [{"tactic": "create \".safety\"\ntrivial",
+   "messages": [],
+   "heartbeats": true,
+   "goals": []}]}
 {"version": 2,
  "uri": "file:///Safety.lean",
  "isIncremental": false,
