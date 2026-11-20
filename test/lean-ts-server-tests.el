@@ -72,10 +72,11 @@ only there.  Its buffer is named after the project, i.e. DIR."
                            (buffer-list))
                           "\n")))))))
 
-(defun lean-ts-server-tests--call-with-server (source fn)
+(defun lean-ts-server-tests--call-with-server (source fn &optional files)
   "Open SOURCE as a file of a fresh Lake project and call FN with its server.
 FN runs in the file's buffer, managed by a server started as
-`eglot-server-programs' says, with the plugin."
+`eglot-server-programs' says, with the plugin.  FILES is an alist
+\(NAME . CONTENTS) of further files of the project."
   (let* ((dir (file-name-as-directory
                (make-temp-file "lean-ts-server-test" t)))
          (default-directory dir)
@@ -90,6 +91,8 @@ FN runs in the file's buffer, managed by a server started as
           (when lean-ts-server-tests-toolchain
             (with-temp-file "lean-toolchain"
               (insert lean-ts-server-tests-toolchain "\n")))
+          (pcase-dolist (`(,name . ,contents) files)
+            (with-temp-file name (insert contents)))
           (with-temp-file "Test.lean" (insert source))
           (setq buffer (find-file-noselect (expand-file-name "Test.lean" dir)))
           (with-current-buffer buffer
@@ -203,6 +206,41 @@ def after := 1
          (let ((m (aref (plist-get nested :messages) 0)))
            (should (equal (list (plist-get m :line) (plist-get m :character))
                           '(2 2)))))))))
+
+(defun lean-ts-server-tests--wait-for (pred)
+  "Process server output until PRED returns non-nil, and return its value."
+  (let ((deadline (+ (float-time) lean-ts-server-tests-timeout))
+        value)
+    (while (and (not (setq value (funcall pred)))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.1))
+    value))
+
+(ert-deftest lean-ts-server-tests-dependency-errors ()
+  "The errors of an import that fails to build are published on its file.
+Closing the importing file withdraws them."
+  (skip-unless (and (executable-find "lean") (executable-find "lake")))
+  (lean-ts-server-tests--call-with-server
+   "import Dep\n"
+   (lambda (_server)
+     (let* ((dep (file-truename (expand-file-name "Dep.lean")))
+            (diags (lean-ts-server-tests--wait-for
+                    (lambda ()
+                      (cdr (assoc dep flymake-list-only-diagnostics))))))
+       (should (equal (sort (mapcar (lambda (d) (flymake-diagnostic-beg d))
+                                    diags)
+                            (lambda (a b) (< (car a) (car b))))
+                      '((1 . 24) (4 . 16))))
+       (should (seq-some (lambda (d)
+                           (string-match-p "⊢ 1 = 2"
+                                           (flymake-diagnostic-text d)))
+                         diags))
+       (kill-buffer)
+       (should (lean-ts-server-tests--wait-for
+                (lambda ()
+                  (not (assoc dep flymake-list-only-diagnostics)))))))
+   '(("lakefile.toml" . "name = \"test\"\n\n[[lean_lib]]\nname = \"Dep\"\n")
+     ("Dep.lean" . "theorem bad : 1 = 2 := by\n  skip\n\ndef x : Nat := foo\n"))))
 
 (provide 'lean-ts-server-tests)
 ;;; lean-ts-server-tests.el ends here

@@ -269,10 +269,134 @@ determined, or if the plugin is missing and auto-building is off."
                 (buf (find-buffer-visiting path)))
       (with-current-buffer buf
         (setq lean-ts--accomplished-diags lean-diags)))
+    (lean-ts-server--publish-dependency-diagnostics
+     server uri diagnostics
+     (lambda (uri diagnostics)
+       (cl-call-next-method server method :uri uri :diagnostics diagnostics)))
     (cl-call-next-method server method
                          :uri uri
                          :version version
                          :diagnostics (vconcat standard-diags))))
+
+;;; Errors in dependencies
+;;
+;; When the imports of a file fail to build, the server reports Lake's
+;; whole output as one error on the file's first line.  The messages in
+;; it for other files are published again on those files, so that
+;; Flymake lists them for the project (`flymake-show-project-diagnostics')
+;; and jumps to them.  Files open in Eglot are skipped: their own worker
+;; reports on them.
+
+(defconst lean-ts-server--setup-failure-regexp
+  (rx bos "`" (* (not (any "`\n"))) " setup-file "
+      (* (not (any "`\n"))) "` failed:")
+  "Regexp matching the message of a failed `lake setup-file'.")
+
+(defconst lean-ts-server--lake-message-regexp
+  (rx bol (group (or "error" "warning" "info")) ": "
+      (group (+? nonl) ".lean")
+      (? ":" (group (+ digit)) ":" (group (+ digit)))
+      ": ")
+  "Regexp matching the first line of a message of Lake on a Lean file.")
+
+(defconst lean-ts-server--lake-entry-regexp
+  (rx bol (or (seq (or "error" "warning" "info" "trace") ": ")
+              (seq (any "✖⚠✔") " [")
+              "Some required targets logged failures:"
+              "Failed to build module dependencies."))
+  "Regexp matching the first line of an entry of Lake's output.")
+
+(defun lean-ts-server--lake-file (file output root)
+  "Return the absolute name of FILE, named in the Lake OUTPUT.
+Lake names files relative to their package: look the file up in the
+`lean' command lines of OUTPUT, or else take it relative to ROOT."
+  (expand-file-name
+   (if (and (not (file-name-absolute-p file))
+            (string-match (rx " " (group "/" (*? (not (any " \n"))) "/"
+                                         (literal file))
+                              (or " " eol))
+                          output))
+       (match-string 1 output)
+     file)
+   root))
+
+(defun lean-ts-server--lake-diagnostics (output root)
+  "Return the messages on Lean files in the Lake OUTPUT as LSP diagnostics.
+Return a list of (FILE . DIAGNOSTIC), with FILE absolute; see
+`lean-ts-server--lake-file' for ROOT."
+  (with-temp-buffer
+    (insert output)
+    (goto-char (point-min))
+    (let (diags)
+      (while (re-search-forward lean-ts-server--lake-message-regexp nil t)
+        (let* ((severity (pcase (match-string 1)
+                           ("error" 1) ("warning" 2) (_ 3)))
+               (file (match-string 2))
+               (pos (list :line (if (match-beginning 3)
+                                    (1- (string-to-number (match-string 3)))
+                                  0)
+                          :character (if (match-beginning 4)
+                                         (string-to-number (match-string 4))
+                                       0)))
+               (start (point)))
+          (forward-line)
+          (while (not (or (eobp)
+                          (looking-at lean-ts-server--lake-entry-regexp)))
+            (forward-line))
+          (push (cons (lean-ts-server--lake-file file output root)
+                      (list :range (list :start pos :end pos)
+                            :severity severity
+                            :source "Lake"
+                            :message (string-trim-right
+                                      (buffer-substring-no-properties
+                                       start (point)))))
+                diags)))
+      (nreverse diags))))
+
+(defvar lean-ts-server--dependency-diagnostics
+  (make-hash-table :test #'eq :weakness 'key)
+  "Diagnostics published on dependencies, per server.
+Each server maps to a hash table from the URI of a file whose imports
+failed to build to an alist (URI . DIAGNOSTICS) of what was published
+for its dependencies.")
+
+(defun lean-ts-server--publish-dependency-diagnostics
+    (server uri diagnostics publish)
+  "Publish the messages on other files in DIAGNOSTICS on those files.
+DIAGNOSTICS are those SERVER published for URI; the ones published
+before for URI are withdrawn.  PUBLISH is called with a URI and a
+vector of diagnostics to publish for it."
+  (let ((table (with-memoization
+                   (gethash server lean-ts-server--dependency-diagnostics)
+                 (make-hash-table :test #'equal)))
+        (root (project-root (eglot--project server)))
+        (new nil))
+    (seq-doseq (diag diagnostics)
+      (when (string-match-p lean-ts-server--setup-failure-regexp
+                            (plist-get diag :message))
+        (pcase-dolist (`(,file . ,dep-diag)
+                       (lean-ts-server--lake-diagnostics
+                        (plist-get diag :message) root))
+          (when (file-exists-p file)
+            (push dep-diag
+                  (alist-get (eglot-path-to-uri file) new nil nil #'equal))))))
+    (let ((old (gethash uri table)))
+      (if new (puthash uri new table) (remhash uri table))
+      (dolist (dep (seq-union (mapcar #'car old) (mapcar #'car new)))
+        ;; Several files may fail on the same dependency.
+        (let ((diags (seq-uniq
+                      (cl-loop for alist being the hash-values of table
+                               append (alist-get dep alist nil nil #'equal))))
+              (path (expand-file-name (eglot-uri-to-path dep))))
+          (cond
+           ((null diags)
+            ;; Not through PUBLISH: on an open file, that would also
+            ;; erase the diagnostics of the file's own worker.
+            (setq flymake-list-only-diagnostics
+                  (cl-delete path flymake-list-only-diagnostics
+                             :key #'car :test #'equal)))
+           ((not (eglot--find-buffer-visiting server path))
+            (funcall publish dep (vconcat diags)))))))))
 
 (defun my-lean-flymake-backend (report-fn &rest _args)
   "Flymake backend for Lean accomplished goals."
