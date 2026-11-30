@@ -240,43 +240,18 @@ determined, or if the plugin is missing and auto-building is off."
 (defclass lean-ts-eglot-server (eglot-lsp-server) ()
   :documentation "Lean server class for Eglot.")
 
-(cl-defmethod eglot-client-capabilities ((server lean-ts-eglot-server))
-  (plist-put (cl-call-next-method server)
-             :lean '(:silentDiagnosticSupport t)))
-
-;; 2. Define an overlay category that places text in the left margin
-(put 'my-margin-category 'before-string
-     (propertize "!!" 'display '((margin left-margin) face error)))
-
-;; 3. Apply properties directly to your custom diagnostic symbol
-(put 'lean-accomplished 'flymake-margin-string "✓")
-(put 'lean-accomplished 'flymake-severity 0)
-
-(defvar-local lean-ts--accomplished-diags nil
-  "Buffer-local storage for Lean goal diagnostics.")
-
 (cl-defmethod eglot-handle-notification
   ((server lean-ts-eglot-server)
    (method (eql textDocument/publishDiagnostics))
    &key uri diagnostics version &allow-other-keys)
-  (let (standard-diags lean-diags)
-    (cl-loop for diag across diagnostics do
-             (if-let* ((tags (plist-get diag :leanTags))
-                       ((seq-contains-p tags 2 #'eq)))
-                 (push diag lean-diags)
-               (push diag standard-diags)))
-    (when-let* ((path (eglot-uri-to-path uri))
-                (buf (find-buffer-visiting path)))
-      (with-current-buffer buf
-        (setq lean-ts--accomplished-diags lean-diags)))
-    (lean-ts-server--publish-dependency-diagnostics
-     server uri diagnostics
-     (lambda (uri diagnostics)
-       (cl-call-next-method server method :uri uri :diagnostics diagnostics)))
-    (cl-call-next-method server method
-                         :uri uri
-                         :version version
-                         :diagnostics (vconcat standard-diags))))
+  (lean-ts-server--publish-dependency-diagnostics
+   server uri diagnostics
+   (lambda (uri diagnostics)
+     (cl-call-next-method server method :uri uri :diagnostics diagnostics)))
+  (cl-call-next-method server method
+                       :uri uri
+                       :version version
+                       :diagnostics diagnostics))
 
 ;;; Errors in dependencies
 ;;
@@ -397,24 +372,6 @@ vector of diagnostics to publish for it."
                              :key #'car :test #'equal)))
            ((not (eglot--find-buffer-visiting server path))
             (funcall publish dep (vconcat diags)))))))))
-
-(defun my-lean-flymake-backend (report-fn &rest _args)
-  "Flymake backend for Lean accomplished goals."
-  (let ((diags nil))
-    ;; Iterate over the saved buffer-local JSON diagnostics
-    (dolist (diag-json lean-ts--accomplished-diags)
-      (let* ((range (plist-get diag-json :range))
-             ;; Eglot provides a helper to convert LSP ranges to buffer positions
-             (bounds (eglot-range-region range)) 
-             (message (plist-get diag-json :message)))
-        (push (flymake-make-diagnostic
-               (current-buffer)
-               (car bounds) (cdr bounds)
-               'lean-accomplished ;; Your custom type with the checkmark
-               message)
-              diags)))
-    ;; Report them to Flymake
-    (funcall report-fn diags)))
 
 ;; Setup Eglot.  `setf' on `alist-get' adds the entry if it is missing
 ;; (as in a fresh Emacs) and replaces it otherwise.

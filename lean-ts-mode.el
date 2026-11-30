@@ -228,7 +228,6 @@ Invokes `lean-ts-mode-hook'."
   (require 'lean-ts-input)
   (set-input-method "Lean")
   (add-hook 'eldoc-documentation-functions #'lean-ts-infoview--send-location 'append t)
-  (add-hook 'flymake-diagnostic-functions #'my-lean-flymake-backend nil t)
   (lean-ts-marginalia-mode)
 
   (setq treesit-primary-parser (treesit-parser-create 'lean))
