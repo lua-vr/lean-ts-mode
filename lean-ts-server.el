@@ -240,18 +240,26 @@ determined, or if the plugin is missing and auto-building is off."
 (defclass lean-ts-eglot-server (eglot-lsp-server) ()
   :documentation "Lean server class for Eglot.")
 
+(cl-defmethod eglot-client-capabilities ((server lean-ts-eglot-server))
+  ;; Silent diagnostics are the "Goals accomplished!" messages, which
+  ;; `lean-ts-marginalia-mode' marks.  They are kept from Flymake below.
+  (plist-put (cl-call-next-method server)
+             :lean '(:silentDiagnosticSupport t)))
+
 (cl-defmethod eglot-handle-notification
   ((server lean-ts-eglot-server)
    (method (eql textDocument/publishDiagnostics))
    &key uri diagnostics version &allow-other-keys)
-  (lean-ts-server--publish-dependency-diagnostics
-   server uri diagnostics
-   (lambda (uri diagnostics)
-     (cl-call-next-method server method :uri uri :diagnostics diagnostics)))
-  (cl-call-next-method server method
-                       :uri uri
-                       :version version
-                       :diagnostics diagnostics))
+  (let ((diagnostics (cl-remove-if (lambda (d) (eq (plist-get d :isSilent) t))
+                                   diagnostics)))
+    (lean-ts-server--publish-dependency-diagnostics
+     server uri diagnostics
+     (lambda (uri diagnostics)
+       (cl-call-next-method server method :uri uri :diagnostics diagnostics)))
+    (cl-call-next-method server method
+                         :uri uri
+                         :version version
+                         :diagnostics diagnostics)))
 
 ;;; Errors in dependencies
 ;;
